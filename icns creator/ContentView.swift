@@ -3,886 +3,2201 @@
 //  icns creator
 //
 //  Created by alp tugan on 10.08.2023.
+//
+
 import SwiftUI
-import Foundation
-import Cocoa
-import Combine
+import AppKit
+import UniformTypeIdentifiers
 
+// MARK: - Main Content View
 
-extension NSOpenPanel {
-    static func openImage(completetion: @escaping (_ result: Result<NSImage, Error>, _ url: URL?) -> ()) {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = false
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        if #available(macOS 12.0, *) {
-            panel.allowedContentTypes = [.image]
-        }else{
-            panel.allowedFileTypes = ["jpg", "jpeg", "png", "gif", "psd"]
+struct ContentView: View {
+    @EnvironmentObject var g: GlobalVariables
+
+    private var subtitleText: String {
+        guard g.selectedImage != nil, let size = g.imagePixelSize else {
+            return ""
         }
-        panel.begin { result in
-            if result == .OK, let url = panel.urls.first, let image = NSImage(contentsOf: url) {
-                completetion(.success(image), url)
-                //self.imagepa
-            }else{
-                completetion(.failure(NSError(domain: "", code: 0, userInfo: [NSLocalizedDescriptionKey: "Failed to get file location"])), nil)
+        return "\(Int(size.width)) × \(Int(size.height)) px"
+    }
+
+    var body: some View {
+        IconCanvasView()
+            .adaptiveInspector(isPresented: $g.showInspector) {
+                InspectorPanelView()
+            }
+            .navigationTitle(g.selectedImage != nil ? g.selectedImageName : "icns creator")
+            .navigationSubtitle(subtitleText)
+            .adaptiveToolbar(g: g)
+            .onExitCommand {
+                if g.isSamplingImageColor {
+                    NSCursor.arrow.set()
+                    withAnimation(.snappy(duration: 0.2)) {
+                        g.isSamplingImageColor = false
+                    }
+                }
+            }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func adaptiveToolbar(g: GlobalVariables) -> some View {
+        if #available(macOS 26.0, *) {
+            self.toolbar {
+                ToolbarItem(placement: .principal) {
+                    Picker("Export Mode", selection: Binding(
+                        get: { g.exportMode },
+                        set: { g.exportMode = $0 }
+                    )) {
+                        ForEach(IconExportMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 176)
+                    .help("Choose output format")
+                }
+
+                ToolbarItem(placement: .automatic) {
+                    HStack(spacing: 4) {
+                        Button {
+                            g.presentOpenImagePanel()
+                        } label: {
+                            Label(g.selectedImage == nil ? "Open" : "Replace", systemImage: "photo.badge.plus")
+                        }
+                        .help("Open Image (⌘O)")
+
+                        if g.selectedImage != nil {
+                            Button {
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    g.clearImage()
+                                }
+                            } label: {
+                                Label("Clear", systemImage: "xmark.circle")
+                            }
+                            .help("Remove Image")
+                        }
+                    }
+                }
+
+                ToolbarSpacer(.fixed)
+
+                ToolbarItem(placement: .automatic) {
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            g.showInspector.toggle()
+                        }
+                    } label: {
+                        Label("Inspector", systemImage: "sidebar.trailing")
+                    }
+                    .help("Toggle Inspector (⌥⌘I)")
+                }
+            }
+        } else {
+            self.toolbar {
+                ToolbarItem(placement: .principal) {
+                    Picker("Export Mode", selection: Binding(
+                        get: { g.exportMode },
+                        set: { g.exportMode = $0 }
+                    )) {
+                        ForEach(IconExportMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 176)
+                    .help("Choose output format")
+                }
+
+                ToolbarItem(placement: .automatic) {
+                    Button {
+                        g.presentOpenImagePanel()
+                    } label: {
+                        Label(g.selectedImage == nil ? "Open" : "Replace", systemImage: "photo.badge.plus")
+                    }
+                    .help("Open Image (⌘O)")
+                }
+
+                ToolbarItem(placement: .automatic) {
+                    if g.selectedImage != nil {
+                        Button {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                g.clearImage()
+                            }
+                        } label: {
+                            Label("Clear", systemImage: "xmark.circle")
+                        }
+                        .help("Remove Image")
+                    }
+                }
+
+                ToolbarItem(placement: .automatic) {
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            g.showInspector.toggle()
+                        }
+                    } label: {
+                        Label("Inspector", systemImage: "sidebar.trailing")
+                    }
+                    .help("Toggle Inspector (⌥⌘I)")
+                }
             }
         }
     }
 }
 
-func selectFileFromSystem(g: GlobalVariables) {
-    let openPanel = NSOpenPanel()
-    if #available(macOS 12.0, *) {
-        openPanel.allowedContentTypes = [.image]
-    }else{
-        openPanel.allowedFileTypes = ["jpg", "jpeg", "png", "gif"]
-    }
-    openPanel.canChooseFiles = true
-    openPanel.allowsMultipleSelection = false
-    openPanel.canChooseDirectories = false
+// MARK: - Icon Canvas View
 
-    openPanel.begin { result in
-        if result == .OK, let url = openPanel.url {
-            if let image = NSImage(contentsOf: url) { // Load the image properly
-                g.selectedImage = image
-                g.imagePath = url.path
-                g.selectedImageName = url.deletingPathExtension().lastPathComponent
+struct IconCanvasView: View {
+    @EnvironmentObject var g: GlobalVariables
+    @State private var hoveredSampleColor: NSColor? = nil
+    @State private var hoverSamplePoint: CGPoint? = nil
+
+    var body: some View {
+        ZStack {
+            CanvasBackdropView(backdrop: g.canvasBackdrop)
+                .ignoresSafeArea()
+
+            if let image = g.selectedImage {
+                GeometryReader { geo in
+                    let canvasSize = max(140, min(geo.size.width - 72, geo.size.height - 128, 280))
+                    let artworkSize = g.enablePadding ? canvasSize * (824.0 / 1024.0) : canvasSize
+                    let cornerRadius = g.enableRoundedCorners ? artworkSize * 0.225 : 0
+                    let iconShape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+                    ZStack {
+                        ZStack {
+                            Color(nsColor: g.selectedBackgroundColor)
+
+                            Image(nsImage: image)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: artworkSize, height: artworkSize)
+                        }
+                        .frame(width: artworkSize, height: artworkSize)
+                        .clipShape(iconShape)
+                        .overlay {
+                            if g.isSamplingImageColor {
+                                ImageColorSamplingOverlay(
+                                    artworkSize: artworkSize,
+                                    hoveredSampleColor: $hoveredSampleColor,
+                                    hoverSamplePoint: $hoverSamplePoint,
+                                    onSample: { sampled in
+                                        g.colorOption = "custom"
+                                        g.selectedBackgroundColor = sampled
+                                        NSCursor.arrow.set()
+                                        hoveredSampleColor = nil
+                                        hoverSamplePoint = nil
+                                        withAnimation(.snappy(duration: 0.2)) {
+                                            g.isSamplingImageColor = false
+                                        }
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                                            g.colorSampleCompletedCount += 1
+                                        }
+                                    }
+                                )
+                                .clipShape(iconShape)
+                            }
+                        }
+                        .shadow(
+                            color: g.enableIconShadow ? .black.opacity(0.28) : .clear,
+                            radius: g.enableIconShadow ? artworkSize * 0.034 : 0,
+                            x: 0,
+                            y: g.enableIconShadow ? max(2, artworkSize * 0.015) : 0
+                        )
+                        .shadow(
+                            color: g.enableIconShadow ? .black.opacity(0.12) : .clear,
+                            radius: g.enableIconShadow ? 2 : 0,
+                            x: 0,
+                            y: g.enableIconShadow ? 1 : 0
+                        )
+
+                        if g.showIconGrid {
+                            AppleIconGridOverlay(size: canvasSize)
+                                .transition(.opacity)
+                        }
+                    }
+                    .frame(width: canvasSize, height: canvasSize)
+                    .animation(.snappy(duration: 0.22), value: g.enableRoundedCorners)
+                    .animation(.snappy(duration: 0.22), value: g.enableIconShadow)
+                    .animation(.snappy(duration: 0.22), value: g.enablePadding)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.bottom, 44)
+                }
+
+                VStack {
+                    Spacer()
+                    CanvasBottomControlBar()
+                }
+                .padding(.bottom, 16)
+
+                if g.dragOver {
+                    DragReplaceOverlay()
+                        .transition(.opacity)
+                }
             } else {
-                print("Failed to load image.")
+                EmptyDropStageView()
+            }
+
+            if g.isSamplingImageColor {
+                VStack {
+                    HStack(spacing: 10) {
+                        Image(systemName: "eyedropper")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+
+                        Text("Click on icon to sample color")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+
+                        if let preview = hoveredSampleColor {
+                            ZStack {
+                                CheckerboardView(squareSize: 4)
+                                    .clipShape(Circle())
+                                Circle()
+                                    .fill(Color(nsColor: preview))
+                            }
+                            .frame(width: 16, height: 16)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.primary.opacity(0.2), lineWidth: 0.75)
+                            )
+                        }
+
+                        Button("Cancel") {
+                            NSCursor.arrow.set()
+                            hoveredSampleColor = nil
+                            hoverSamplePoint = nil
+                            withAnimation(.snappy(duration: 0.2)) {
+                                g.isSamplingImageColor = false
+                            }
+                        }
+                        .adaptiveGlassButton()
+                        .controlSize(.small)
+                        .keyboardShortcut(.cancelAction)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .adaptiveGlassCapsule()
+                    .shadow(color: .black.opacity(0.12), radius: 10, x: 0, y: 4)
+
+                    Spacer()
+                }
+                .padding(.top, 12)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else if let toast = g.exportToast {
+                VStack {
+                    ExportToastView(toast: toast) {
+                        g.dismissToast()
+                    }
+                    Spacer()
+                }
+                .padding(.top, 12)
+                .padding(.horizontal, 16)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onDrop(of: [.fileURL], isTargeted: $g.dragOver.animation(.snappy(duration: 0.2))) { providers in
+            handleDroppedProviders(providers)
+        }
+        .onExitCommand {
+            if g.isSamplingImageColor {
+                NSCursor.arrow.set()
+                hoveredSampleColor = nil
+                hoverSamplePoint = nil
+                withAnimation(.snappy(duration: 0.2)) {
+                    g.isSamplingImageColor = false
+                }
+            }
+        }
+    }
+
+    private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else {
+            return false
+        }
+
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            let resolvedURL: URL?
+            if let url = item as? URL {
+                resolvedURL = url
+            } else if let data = item as? Data,
+                      let path = String(data: data, encoding: .utf8) {
+                resolvedURL = URL(string: path.trimmingCharacters(in: .whitespacesAndNewlines))
+            } else if let nsString = item as? NSString {
+                resolvedURL = URL(string: (nsString as String).trimmingCharacters(in: .whitespacesAndNewlines))
+            } else {
+                resolvedURL = nil
+            }
+
+            guard let fileURL = resolvedURL else { return }
+            Task { @MainActor in
+                g.loadImage(from: fileURL)
+            }
+        }
+        return true
+    }
+}
+
+// MARK: - Empty Drop State
+
+private struct EmptyDropStageView: View {
+    @EnvironmentObject var g: GlobalVariables
+    @State private var isHovering = false
+
+    var body: some View {
+        VStack(spacing: 16) {
+            ZStack {
+                Circle()
+                    .fill(Color.accentColor.opacity(g.dragOver ? 0.18 : 0.11))
+                    .frame(width: 72, height: 72)
+
+                Image(systemName: "photo.on.rectangle.angled")
+                    .font(.system(size: 34, weight: .medium))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(Color.accentColor)
+            }
+
+            VStack(spacing: 5) {
+                Text("Drop an Image Here")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.primary)
+
+                Text("PNG, JPG, GIF, TIFF, or PSD · 1024 × 1024 recommended")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
+            Button {
+                g.presentOpenImagePanel()
+            } label: {
+                Label("Browse Files…", systemImage: "folder")
+                    .font(.body.weight(.medium))
+            }
+            .adaptiveGlassProminentButton()
+            .controlSize(.large)
+            .padding(.top, 2)
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 30)
+        .frame(maxWidth: 360, minHeight: 270)
+        .background {
+            dropCardBackground
+        }
+        .overlay {
+            dropCardBorder
+        }
+        .scaleEffect(g.dragOver ? 1.02 : 1.0)
+        .animation(.spring(response: 0.28, dampingFraction: 0.78), value: g.dragOver)
+        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .onTapGesture {
+            g.presentOpenImagePanel()
+        }
+        .padding(24)
+    }
+
+    @ViewBuilder
+    private var dropCardBackground: some View {
+        let fillColor = Color(nsColor: .controlBackgroundColor).opacity(g.dragOver ? 0.85 : 0.65)
+        if #available(macOS 26.0, *) {
+            ConcentricRectangle(corners: .concentric(minimum: .fixed(24)), isUniform: true)
+                .fill(fillColor)
+        } else {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(fillColor)
+        }
+    }
+
+    @ViewBuilder
+    private var dropCardBorder: some View {
+        let strokeColor = g.dragOver ? Color.accentColor : Color.primary.opacity(isHovering ? 0.22 : 0.14)
+        let strokeStyle = StrokeStyle(lineWidth: g.dragOver ? 2 : 1.25, dash: [6, 5])
+        if #available(macOS 26.0, *) {
+            ConcentricRectangle(corners: .concentric(minimum: .fixed(24)), isUniform: true)
+                .stroke(strokeColor, style: strokeStyle)
+                .padding(1)
+        } else {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(strokeColor, style: strokeStyle)
+        }
+    }
+}
+
+// MARK: - Drag Replace Overlay
+
+private struct DragReplaceOverlay: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(
+                    Color.accentColor,
+                    style: StrokeStyle(lineWidth: 2, dash: [7, 5])
+                )
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.08))
+                )
+                .padding(16)
+
+            Label("Drop to Replace Image", systemImage: "arrow.down.doc")
+                .font(.headline)
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
+                .adaptiveGlassCapsule()
+        }
+    }
+}
+
+// MARK: - Floating Bottom Canvas Control Bar
+
+private struct CanvasBottomControlBar: View {
+    @EnvironmentObject var g: GlobalVariables
+
+    var body: some View {
+        AdaptiveGlassContainer(spacing: 8) {
+            HStack(spacing: 2) {
+                ForEach(CanvasBackdrop.allCases) { backdrop in
+                    let isSelected = g.canvasBackdrop == backdrop
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            g.canvasBackdrop = backdrop
+                        }
+                    } label: {
+                        Image(systemName: backdrop.systemImage)
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 30, height: 26)
+                            .background {
+                                if isSelected {
+                                    Capsule()
+                                        .fill(Color.primary.opacity(0.14))
+                                }
+                            }
+                            .foregroundStyle(isSelected ? .primary : .secondary)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("\(backdrop.label) Backdrop")
+                }
+            }
+            .padding(4)
+            .adaptiveGlassCapsule()
+
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    g.showIconGrid.toggle()
+                }
+            } label: {
+                Image(systemName: "grid")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(g.showIconGrid ? Color.accentColor : .primary)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .adaptiveInteractiveGlassCapsule(tint: g.showIconGrid ? Color.accentColor.opacity(0.28) : nil)
+            .help("Toggle Apple Icon Grid (⌘G)")
+        }
+    }
+}
+
+// MARK: - Canvas Backdrops & Apple Icon Grid
+
+private struct CanvasBackdropView: View {
+    let backdrop: CanvasBackdrop
+
+    var body: some View {
+        switch backdrop {
+        case .auto:
+            Color(nsColor: .underPageBackgroundColor)
+        case .light:
+            Color(white: 0.96)
+        case .dark:
+            Color(white: 0.11)
+        case .checkerboard:
+            CheckerboardView(squareSize: 14)
+        }
+    }
+}
+
+private struct CheckerboardView: View {
+    let squareSize: CGFloat
+
+    var body: some View {
+        Canvas { context, size in
+            let light = Color(white: 0.90)
+            let dark = Color(white: 0.80)
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(light))
+
+            let cols = Int(ceil(size.width / squareSize))
+            let rows = Int(ceil(size.height / squareSize))
+            for row in 0..<rows {
+                for col in 0..<cols where (row + col).isMultiple(of: 2) {
+                    let rect = CGRect(
+                        x: CGFloat(col) * squareSize,
+                        y: CGFloat(row) * squareSize,
+                        width: squareSize,
+                        height: squareSize
+                    )
+                    context.fill(Path(rect), with: .color(dark))
+                }
             }
         }
     }
 }
 
-//-------------------------------------------------------------------------------------------------
-// PART 1: GENERATE ICONSET
-//-------------------------------------------------------------------------------------------------
-func runShellCommand(g: GlobalVariables) {
-    guard let imagePath = g.imagePath else {
-        print("imagePath is nil.")
-        return
-    }
+private struct AppleIconGridOverlay: View {
+    let size: CGFloat
 
-    let escapedImagePath = imagePath // Use the original path directly
-    //print("Image Path: \(escapedImagePath)")
+    var body: some View {
+        Canvas { context, canvasSize in
+            let rect = CGRect(origin: .zero, size: canvasSize)
+            let guideColor = Color.accentColor.opacity(0.45)
+            let subtleColor = Color.primary.opacity(0.20)
 
-    // Construct the icon path using URL
-    let iconSetName = "\(g.selectedImageName).iconset"
-    let escapedIconPath = URL(fileURLWithPath: g.destinationPath).appendingPathComponent(iconSetName).path
-    let fileManager = FileManager.default
+            // Outer 1024px frame
+            context.stroke(
+                Path(rect),
+                with: .color(subtleColor),
+                lineWidth: 1
+            )
 
-    // Check and create directory
-    var isDirectory: ObjCBool = false
-    if !fileManager.fileExists(atPath: escapedIconPath, isDirectory: &isDirectory) {
-        print("The directory does not exist. Creating...")
-        do {
-            try fileManager.createDirectory(atPath: escapedIconPath, withIntermediateDirectories: true, attributes: nil)
-        } catch {
-            print("Failed to create directory: \(error)")
-            return
+            // 824px Apple squircle safe zone
+            let inset = canvasSize.width * ((1024.0 - 824.0) / 2.0 / 1024.0)
+            let safeRect = rect.insetBy(dx: inset, dy: inset)
+            let safeRadius = safeRect.width * 0.225
+            context.stroke(
+                Path(roundedRect: safeRect, cornerRadius: safeRadius, style: .continuous),
+                with: .color(guideColor),
+                style: StrokeStyle(lineWidth: 1.25, dash: [4, 3])
+            )
+
+            // Horizontal & vertical centerlines
+            var axes = Path()
+            axes.move(to: CGPoint(x: rect.midX, y: 0))
+            axes.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+            axes.move(to: CGPoint(x: 0, y: rect.midY))
+            axes.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+            context.stroke(axes, with: .color(subtleColor), lineWidth: 0.75)
+
+            // 45° diagonals
+            var diagonals = Path()
+            diagonals.move(to: CGPoint(x: 0, y: 0))
+            diagonals.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            diagonals.move(to: CGPoint(x: rect.maxX, y: 0))
+            diagonals.addLine(to: CGPoint(x: 0, y: rect.maxY))
+            context.stroke(diagonals, with: .color(subtleColor.opacity(0.75)), lineWidth: 0.75)
+
+            // Optical balance keyline circles
+            let outerCircleDiameter = safeRect.width * 0.88
+            let innerCircleDiameter = safeRect.width * 0.62
+            for diameter in [outerCircleDiameter, innerCircleDiameter] {
+                let circleRect = CGRect(
+                    x: rect.midX - diameter / 2,
+                    y: rect.midY - diameter / 2,
+                    width: diameter,
+                    height: diameter
+                )
+                context.stroke(Path(ellipseIn: circleRect), with: .color(guideColor.opacity(0.65)), lineWidth: 0.75)
+            }
         }
-    } else if !isDirectory.boolValue {
-        print("A file exists at the specified path, not a directory.")
-        return
-    }
-
-    let sizes: [Int] = [16, 32, 128, 256, 512]
-
-    for size in sizes {
-        processImage(size: size, scale: 1, escapedImagePath: escapedImagePath, escapedIconPath: escapedIconPath, g: g)
-        processImage(size: size * 2, scale: 2, escapedImagePath: escapedImagePath, escapedIconPath: escapedIconPath, g: g)
+        .frame(width: size, height: size)
+        .allowsHitTesting(false)
     }
 }
 
-func processImage(size: Int, scale: Int, escapedImagePath: String, escapedIconPath: String, g: GlobalVariables) {
-    
-    guard let roundedImage = createRoundedImage(from: escapedImagePath, size: size, _isRoundCornersEnabled: g.enableRoundedCorners, _enableShadow: g.enableIconShadow, _enablePadding: g.enablePadding, g: g) else { return }
+// MARK: - Top Floating Export Toast
 
-    guard let tiffData = roundedImage.tiffRepresentation,
-          let bitmapRep = NSBitmapImageRep(data: tiffData),
-          let pngData = bitmapRep.representation(using: .png, properties: [:]) else { return }
-    
-    let outputPath = "\(escapedIconPath)/icon_\(size / scale)x\(size / scale)\(scale > 1 ? "@2x" : "").png"
-    
-    do {
-        try pngData.write(to: URL(fileURLWithPath: outputPath))
-        try runSipsCommand(size: size, outputPath: outputPath, g: g)
+private struct ExportToastView: View {
+    let toast: ExportToast
+    let onDismiss: () -> Void
 
-    } catch {
-        print("Error processing size \(size): \(error)")
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: toast.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(toast.isError ? Color.orange : Color.green)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(toast.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Text(toast.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            if let outputURL = toast.outputURL, !toast.isError {
+                Button("Reveal in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([outputURL])
+                }
+                .adaptiveGlassButton()
+                .controlSize(.small)
+            }
+
+            Button {
+                onDismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .adaptiveGlassCapsule()
+        .shadow(color: .black.opacity(0.12), radius: 10, x: 0, y: 4)
     }
 }
 
-//-------------------------------------------------------------------------------------------------
-// RUN SIPS COMMAND
-//-------------------------------------------------------------------------------------------------
-func runSipsCommand(size: Int, outputPath: String, g: GlobalVariables) throws {
-    let command = "sips -s format png -z \(size) \(size) \(outputPath) --out \(outputPath)"
-    let process = Process()
-    
-    process.launchPath = "/bin/bash"
-    process.arguments = ["-c", command]
-    
-    let outputPipe = Pipe()
-    let errorPipe = Pipe()
-    
-    process.standardOutput = outputPipe
-    process.standardError = errorPipe
-    
-    process.launch()
-    process.waitUntilExit()
-    
-    let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-    if let output = String(data: outputData, encoding: .utf8) {
-        g.outputText = output
-    }
-    
-}
+// MARK: - Trailing Inspector Panel
 
-//-------------------------------------------------------------------------------------------------
-// CREATE ROUNDED CORNERS
-//-------------------------------------------------------------------------------------------------
-func createRoundedImage(from path: String, size: Int, _isRoundCornersEnabled: Bool, _enableShadow: Bool, _enablePadding: Bool, g: GlobalVariables) -> NSImage? {
-    guard let image = NSImage(contentsOfFile: path) else { return nil }
-   // let image = loadImage(named: path)
+struct InspectorPanelView: View {
+    @EnvironmentObject var g: GlobalVariables
+    @State private var showColorPopover = false
 
-    // Ensure size is valid
-    guard size > 0 else {
-        print("Invalid size: \(size). Returning nil.")
+    private let colorPresets: [(name: String, color: NSColor, isClear: Bool)] = [
+        ("Transparent", .clear, true),
+        ("White", .white, false),
+        ("Graphite", NSColor(white: 0.14, alpha: 1.0), false),
+        ("Slate", NSColor(red: 0.24, green: 0.28, blue: 0.34, alpha: 1.0), false),
+        ("Blue", .systemBlue, false)
+    ]
+
+    private var resolutionWarning: String? {
+        guard let size = g.imagePixelSize else { return nil }
+        let width = Int(size.width)
+        let height = Int(size.height)
+        if width < 1024 || height < 1024 || width != height {
+            return "Best results with 1024×1024 square"
+        }
         return nil
     }
-    
-    // Scale down sizes according to the specified rules
-    var scaledSize: Int
-    if (_enablePadding) {
-        switch size {
-        case 1024: scaledSize = 824
-        case 512:  scaledSize = 412
-        case 256:  scaledSize = 206
-        case 128:  scaledSize = 103
-        case 64:   scaledSize = 52
-        case 32:   scaledSize = 28
-        case 16:   scaledSize = 14
-        default:   scaledSize = size // Fallback to original size if not specified
+
+    private var isCustomColorSelected: Bool {
+        !colorPresets.contains { nsColorsMatch(g.selectedBackgroundColor, $0.color) }
+    }
+
+    private var exportButtonTitle: String {
+        switch g.exportMode {
+        case .iconset:
+            return "Export .iconset & .icns…"
+        case .icns:
+            let count = g.selectedResolutions.count
+            return count == 1 ? "Export 1 .icns…" : "Export \(count) .icns…"
         }
-    }else{
-        scaledSize = size
     }
-    
-    // Create a new NSImage with the original size
-    let finalImage = NSImage(size: NSSize(width: size, height: size))
-    
-    // Calculate radius for rounded corners
-    var radiusVal:Double = 0
-    if (_isRoundCornersEnabled) {
-        radiusVal = 0.225 * Double(scaledSize)
-    }
-    let bezierPath = NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: size, height: size), xRadius: radiusVal, yRadius: radiusVal)
 
-    finalImage.lockFocus()
-    
-    // Clip to the larger rounded rectangle
-    bezierPath.addClip()
-
-    // Calculate the origin to center the scaled-down image
-    let xOffset = (size - scaledSize) / 2
-    let yOffset = (size - scaledSize) / 2
-
-    // Create a new NSImage for the scaled image
-    let scaledImage = NSImage(size: NSSize(width: scaledSize, height: scaledSize))
-    scaledImage.lockFocus()
-
-    // Create a path for the scaled image with rounded corners
-    let scaledBezierPath = NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: scaledSize, height: scaledSize), xRadius: radiusVal, yRadius: radiusVal)
-    
-    
-    // Clip to the rounded rectangle for the scaled image
-    scaledBezierPath.addClip()
-    
-    // Fill with blue background (now respects the rounded clip)
-    g.selectedBackgroundColor.setFill()
-    scaledBezierPath.fill()
-    
-    // Draw the scaled image centered
-    image.draw(in: NSRect(x: 0, y: 0, width: scaledSize, height: scaledSize), from: NSRect.zero, operation: .sourceOver, fraction: 1.0)
-
-    // Unlock the scaled image focus
-    scaledImage.unlockFocus()
-
-    // Prepare to draw the shadow for the scaled image
-    if(_enableShadow) {
-        let shadow = NSShadow()
-        let shadowRadius = floor(Double(scaledSize) * 0.034)
-        shadow.shadowOffset = NSSize(width: 0, height: -1)
-        shadow.shadowBlurRadius = CGFloat(shadowRadius)  // Set shadow blur radius
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)  // Set shadow color
-        
-        // Draw the shadow and the scaled image
-        finalImage.lockFocus()
-        shadow.set()
-    }
-    // Draw the scaled image in the final image
-    scaledImage.draw(in: NSRect(x: xOffset, y: yOffset, width: scaledSize, height: scaledSize), from: NSRect.zero, operation: .sourceOver, fraction: 1.0)
-
-    finalImage.unlockFocus()
-
-    return finalImage
-}
-
-func loadImage(named imageName: String) -> NSImage? {
-    // Attempt to load the image from the app bundle
-    if let image = NSImage(named: imageName) {
-        return image
-    }
-    
-    // Optionally, you can try loading from a specific path
-    if let path = Bundle.main.path(forResource: imageName, ofType: "png") {
-        guard let image = NSImage(contentsOfFile: path) else { return nil }
-        return image
-    }
-    
-    return nil // Return nil if the image could not be loaded
-}
-
-extension NSBitmapImageRep {
-    func pngRepresentation() -> Data? {
-        return self.representation(using: .png, properties: [:])
-    }
-}
-
-//-------------------------------------------------------------------------------------------------
-// PART 2: RUN FOR SEPERATE .icns files
-//-------------------------------------------------------------------------------------------------
-func runShellCommand2(res: Int, g: GlobalVariables) {
-
-    let process = Process()
-    // file path with extension
-    //var escapedImagePath = g.imagePath!.replacingOccurrences(of: " ", with: "\\ ")
-    var escapedImagePath:String = g.imagePath!
-    var escapedImagePath2 = g.destinationPath + "/" + g.selectedImageName
-    
-    guard let roundedImage = createRoundedImage(from: escapedImagePath, size: res, _isRoundCornersEnabled: g.enableRoundedCorners, _enableShadow: g.enableIconShadow, _enablePadding: g.enablePadding, g: g) else { return }
-    
-    guard let tiffData = roundedImage.tiffRepresentation,
-          let bitmapRep = NSBitmapImageRep(data: tiffData),
-          let pngData = bitmapRep.representation(using: .png, properties: [:]) else { return }
-    
-    
-    let outputPath = "\(String(describing:escapedImagePath2 ))_\(String(res))x\(String(res)).png"
-    
-    escapedImagePath = outputPath.replacingOccurrences(of: " ", with: "\\ ")
-    escapedImagePath2 = outputPath.replacingOccurrences(of: ".\\w+$", with: "", options: .regularExpression).replacingOccurrences(of: " ", with: "\\ ")
-    
-    
-    do {
-        try pngData.write(to: URL(fileURLWithPath: outputPath))
-
-    } catch {
-        print("Error processing size \(res): \(error)")
-    }
-    
-    
-    var command = ""
-    
-    if res == 32 || res == 64 || res == 256 || res == 512 || res == 1024 {
-        command = "sips --setProperty dpiWidth 144 --setProperty dpiHeight 144 -s format icns -z \(Int(res)) \(Int(res)) \(String(describing:escapedImagePath )) --out \(escapedImagePath2)_\(String(res))x\(String(res)).icns"
-    } else {
-        command = "sips --setProperty dpiWidth 72 --setProperty dpiHeight 72 -s format icns -z \(Int(res)) \(Int(res)) \(String(describing:escapedImagePath )) --out \(escapedImagePath2)_\(String(res))x\(String(res)).icns"
-    }
-    process.launchPath = "/bin/bash"
-    process.arguments = ["-c", command]
-    
-    let outputPipe = Pipe()
-    process.standardOutput = outputPipe
-    
-    process.launch()
-    
-    let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-    if let output = String(data: outputData, encoding: .utf8) {
-        g.outputText = output
-    }
-    
-    process.waitUntilExit()
-    
-    // Second pass for setting preview image
-    let command2 = "sips -i \(String(describing:escapedImagePath2 ))_\(String(res))x\(String(res)).icns \(String(describing:escapedImagePath2 ))_\(String(res))x\(String(res)).icns"
-    
-    let process2 = Process()
-    process2.launchPath = "/bin/zsh"
-    process2.arguments = ["-c", command2]
-    
-    let outputPipe2 = Pipe()
-    process2.standardOutput = outputPipe2
-    
-    process2.launch()
-    
-    let outputData2 = outputPipe2.fileHandleForReading.readDataToEndOfFile()
-    if let output2 = String(data: outputData2, encoding: .utf8) {
-        g.outputText2 = output2
-    }
-    
-    process2.waitUntilExit()
-    
-    // Delete the generated PNG file
-    let fileManager = FileManager.default
-    do {
-        try fileManager.removeItem(atPath: outputPath)
-        print("Successfully deleted PNG file at path: \(outputPath)")
-    } catch {
-        print("Error deleting PNG file: \(error)")
-    }
-}
-
-// GENERATE .ICONSET File
-func generateCombinedIcns(g: GlobalVariables) {
-
-    // --- Uses the DYNAMIC g.selectedImageName ---
-    let iconSetName = "\(g.selectedImageName).iconset"
-    //let escapedIconPath = URL(fileURLWithPath: g.destinationPath).appendingPathComponent(iconSetName).path
-    let outputIcnsPath = URL(fileURLWithPath: g.destinationPath).appendingPathComponent("\(g.selectedImageName).icns").path
-
-    // --- Uses the DYNAMIC g.destinationPath ---
-    // Creates a URL from the string path provided by the user
-    let destinationURL = URL(fileURLWithPath: g.destinationPath) // Use fileURLWithPath
-
-    // --- Combines the dynamic destination and dynamic icon name ---
-    let iconSetURL = destinationURL.appendingPathComponent(iconSetName)
-    let iconSetPath = iconSetURL.path // Path string derived from dynamic values
-
-    // --- Uses the derived path (from dynamic values) for directory creation ---
-    print("Attempting to create/use iconSetPath:", iconSetPath)
-    do {
-        try FileManager.default.createDirectory(at: iconSetURL, withIntermediateDirectories: true, attributes: nil)
-        print("Successfully created directory (or it already existed): \(iconSetPath)")
-
-        // --- Uses the derived path (from dynamic values) for iconutil ---
-        let iconutilProcess = Process()
-        iconutilProcess.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-        // Passes the dynamically generated path to iconutil
-        iconutilProcess.arguments = ["-c", "icns", iconSetPath, "-o", outputIcnsPath]
-
-        let pipe = Pipe()
-        iconutilProcess.standardOutput = pipe
-        iconutilProcess.standardError = pipe
-
-        do {
-            try iconutilProcess.run()
-            iconutilProcess.waitUntilExit()
-
-            let outputData = pipe.fileHandleForReading.readDataToEndOfFile()
-            let outputString = String(data: outputData, encoding: .utf8) ?? ""
-            print("iconutil output: \(outputString)")
-
-            if iconutilProcess.terminationStatus == 0 {
-                print("Successfully created \(g.selectedImageName).icns at \(outputIcnsPath)")
-                // Optionally update g.outputText
-            } else {
-                let errorData = pipe.fileHandleForReading.readDataToEndOfFile()
-                let errorString = String(data: errorData, encoding: .utf8) ?? ""
-                print("Error running iconutil. Termination status: \(iconutilProcess.terminationStatus), Error: \(errorString)")
-                // Optionally update g.outputText with the error
-            }
-
-        } catch {
-            print("Error running iconutil: \(error)")
-            // Optionally update g.outputText
-        }
-
-    } catch {
-        // Updates the DYNAMIC g.outputText on error
-        print("Error creating iconset directory: \(error)")
-    }
-}
-
-// MAIN CONTENT VIEW TABS
-struct ContentView: View {
-    @State private var selectedTab = 0
-    @EnvironmentObject var g: GlobalVariables // Access the global variables
-    
-    
     var body: some View {
-        
-        // NAVIGATION MENU
-        // If image is selected then show the tabs
-        if g.selectedImage != nil {
-            if #available(macOS 14.0, *) {
-                VStack() {
-                    Picker("", selection: $selectedTab) {
-                        Text(".iconset").tag(0)
-                        Text(".icns").tag(1)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // SOURCE SECTION
+                    InspectorSection("Source") {
+                        if let image = g.selectedImage {
+                            HStack(spacing: 10) {
+                                Image(nsImage: image)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                                    .frame(width: 40, height: 40)
+                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                                    )
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(g.selectedImageName.isEmpty ? "Untitled" : g.selectedImageName)
+                                        .font(.callout.weight(.medium))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+
+                                    if let size = g.imagePixelSize {
+                                        Text("\(Int(size.width)) × \(Int(size.height)) px")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+
+                                Spacer(minLength: 0)
+                            }
+
+                            if let warning = resolutionWarning {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "info.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                    Text(warning)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.top, 4)
+                            }
+                        } else {
+                            HStack {
+                                Text("No image selected")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Open…") {
+                                    g.presentOpenImagePanel()
+                                }
+                                .controlSize(.small)
+                            }
+                        }
                     }
-                    .pickerStyle(SegmentedPickerStyle())
-                    .frame(height: 10)
-                    .padding()
-                    .frame(maxWidth: .infinity)
-                    .accentColor(.blue)
-                    .onChange(of: selectedTab) { oldValue, newValue in
-                        // window size
-                        let newHeight: CGFloat = newValue == 0 ? 520 : 570
-                        resizeWindow(g: g, to: CGSize(width: g.win.size.width, height: newHeight))
-                        NSApplication.shared.activate(ignoringOtherApps: true)
-                        
+
+                    // APPEARANCE SECTION
+                    InspectorSection("Appearance") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            InspectorToggleRow("Rounded Corners", isOn: $g.enableRoundedCorners)
+                            InspectorToggleRow("Subtle Shadow", isOn: $g.enableIconShadow)
+                            InspectorToggleRow("Apple Icon Padding", isOn: $g.enablePadding)
+                        }
+
+                        Divider()
+                            .padding(.vertical, 4)
+
+                        Text("Background Fill")
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+
+                        HStack(spacing: 10) {
+                            ForEach(colorPresets, id: \.name) { preset in
+                                let isSelected = nsColorsMatch(g.selectedBackgroundColor, preset.color)
+                                Button {
+                                    g.colorOption = preset.name.lowercased()
+                                    g.selectedBackgroundColor = preset.color
+                                    g.isSamplingImageColor = false
+                                } label: {
+                                    ZStack {
+                                        if preset.isClear {
+                                            CheckerboardView(squareSize: 5)
+                                                .frame(width: 20, height: 20)
+                                                .clipShape(Circle())
+                                                .overlay {
+                                                    Rectangle()
+                                                        .fill(Color.red.opacity(0.85))
+                                                        .frame(width: 1.5, height: 18)
+                                                        .rotationEffect(.degrees(45))
+                                                }
+                                        } else {
+                                            Circle()
+                                                .fill(Color(nsColor: preset.color))
+                                                .frame(width: 20, height: 20)
+                                        }
+                                    }
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.75)
+                                    )
+                                    .padding(2)
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.75)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .help(preset.name)
+                            }
+
+                            Button {
+                                g.colorOption = "custom"
+                                if g.isSamplingImageColor {
+                                    g.isSamplingImageColor = false
+                                }
+                                showColorPopover.toggle()
+                            } label: {
+                                RainbowWheelSwatch(size: 20)
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.75)
+                                    )
+                                    .padding(2)
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(isCustomColorSelected ? Color.accentColor : Color.clear, lineWidth: 1.75)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .help("Custom Color…")
+                            .popover(isPresented: $showColorPopover, arrowEdge: .leading) {
+                                ModernColorPickerPopover(
+                                    selectedColor: Binding(
+                                        get: { g.selectedBackgroundColor },
+                                        set: { newColor in
+                                            g.colorOption = "custom"
+                                            g.selectedBackgroundColor = newColor
+                                        }
+                                    ),
+                                    isPresented: $showColorPopover
+                                )
+                                .environmentObject(g)
+                            }
+
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.top, 2)
                     }
-                    .onAppear {
-                        resizeWindow(g: g, to: CGSize(width: g.win.size.width, height: 520))
-                        NSApplication.shared.activate(ignoringOtherApps: true)
-                        
+
+                    // OUTPUT SECTION
+                    InspectorSection("Output") {
+                        if g.exportMode == .iconset {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("Bundle")
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text(g.selectedImageName.isEmpty ? "icon.iconset" : "\(g.selectedImageName).iconset")
+                                        .font(.caption.monospaced())
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+
+                                HStack {
+                                    Text("Assets")
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text("10 PNGs (16–512 pt @1x/@2x)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+
+                                Divider()
+
+                                HStack {
+                                    Text("Combined Icon")
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text(g.selectedImageName.isEmpty ? "icon.icns" : "\(g.selectedImageName).icns")
+                                        .font(.caption.monospaced())
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                            }
+                        } else {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("Resolutions")
+                                        .font(.callout.weight(.medium))
+                                    Spacer()
+                                    Button(g.isToggled_All ? "None" : "All") {
+                                        g.toggleAllResolutions(!g.isToggled_All)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(Color.accentColor)
+                                }
+
+                                let columns = [
+                                    GridItem(.flexible(), spacing: 6),
+                                    GridItem(.flexible(), spacing: 6)
+                                ]
+
+                                LazyVGrid(columns: columns, spacing: 6) {
+                                    ForEach(IconResolution.allCases) { res in
+                                        let enabled = g.isResolutionEnabled(res)
+                                        Button {
+                                            g.setResolution(res, enabled: !enabled)
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                Image(systemName: enabled ? "checkmark.circle.fill" : "circle")
+                                                    .font(.system(size: 12, weight: .semibold))
+                                                    .foregroundStyle(enabled ? Color.accentColor : .secondary)
+
+                                                VStack(alignment: .leading, spacing: 0) {
+                                                    Text(res.label)
+                                                        .font(.caption.weight(.medium))
+                                                        .foregroundStyle(.primary)
+                                                    Text(res.dpiLabel)
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                                Spacer(minLength: 0)
+                                            }
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 6)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .fill(enabled ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04))
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .strokeBorder(
+                                                        enabled ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08),
+                                                        lineWidth: 0.75
+                                                    )
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-            }else{
-                VStack() {
-                    Picker("", selection: $selectedTab) {
-                        Text(".iconset").tag(0)
-                        Text(".icns").tag(1)
-                    }
-                    .pickerStyle(SegmentedPickerStyle())
-                    .frame(height: 10)
-                    .padding()
-                    .frame(maxWidth: .infinity)
-                    .accentColor(.blue)
-                    .onChange(of: selectedTab) { newValue in
-                        // window size
-                        let newHeight: CGFloat = newValue == 0 ? 520 : 570
-                        resizeWindow(g: g, to: CGSize(width: g.win.size.width, height: newHeight))
-                        NSApplication.shared.activate(ignoringOtherApps: true)
-                        
-                    }
-                    .onAppear {
-                        resizeWindow(g: g, to: CGSize(width: g.win.size.width, height: 520))
-                        NSApplication.shared.activate(ignoringOtherApps: true)
-                        
-                    }
-                }
+                .padding(14)
             }
-        }
-        
-        // Contents
-        ZStack {
-            CommonView()
-                .onAppear{
-                    g.win.size.width = 350
-                    g.win.size.height = 250
-                    g.dragAreaPos.x = 210
-                    g.dragAreaPos.y = -250
-                    NSApplication.shared.activate(ignoringOtherApps: true)
+
+            Divider()
+
+            // PINNED EXPORT FOOTER
+            VStack(spacing: 0) {
+                Button {
+                    g.presentExportPanel()
+                } label: {
+                    HStack(spacing: 6) {
+                        if g.isExporting {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Exporting…")
+                        } else {
+                            Label(exportButtonTitle, systemImage: "square.and.arrow.up")
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
                 }
+                .adaptiveGlassProminentButton()
+                .controlSize(.large)
+                .disabled(!g.canExport)
+            }
+            .padding(14)
         }
-        
-        // Generate  Buttons
-        VStack() {
-            switch selectedTab {
-            case 0:
-                GenerateView_ICONSET()
-            case 1:
-                GenerateView_ICNS()
-            default:
-                EmptyView()
+        .onChange(of: g.colorSampleCompletedCount) { _ in
+            DispatchQueue.main.async {
+                showColorPopover = true
             }
         }
     }
 }
 
+private func nsColorsMatch(_ lhs: NSColor, _ rhs: NSColor, tolerance: CGFloat = 0.02) -> Bool {
+    guard let a = lhs.usingColorSpace(.sRGB),
+          let b = rhs.usingColorSpace(.sRGB) else {
+        return false
+    }
+    return abs(a.redComponent - b.redComponent) < tolerance
+        && abs(a.greenComponent - b.greenComponent) < tolerance
+        && abs(a.blueComponent - b.blueComponent) < tolerance
+        && abs(a.alphaComponent - b.alphaComponent) < tolerance
+}
 
-// COMMON ELEMENTS
-struct CommonView: View {
-    @EnvironmentObject var g: GlobalVariables // Access the global variables
-    @State private var showScrollBars: String = "When scrolling"
-       @State private var clickAction: String = "Jump to the next page"
-    
+// MARK: - Rainbow Swatch & Modern Color Picker Popover
+
+private struct RainbowWheelSwatch: View {
+    let size: CGFloat
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(
+                    AngularGradient(
+                        colors: [.red, .orange, .yellow, .green, .cyan, .blue, .indigo, .purple, .pink, .red],
+                        center: .center
+                    )
+                )
+
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [.white.opacity(0.65), .white.opacity(0.15), .clear],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: size * 0.5
+                    )
+                )
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+private struct ImageColorSamplingOverlay: View {
+    @EnvironmentObject var g: GlobalVariables
+    let artworkSize: CGFloat
+    @Binding var hoveredSampleColor: NSColor?
+    @Binding var hoverSamplePoint: CGPoint?
+    let onSample: (NSColor) -> Void
+
+    var body: some View {
+        ZStack {
+            Color.clear
+                .contentShape(Rectangle())
+                .applyContinuousHover { phase in
+                    switch phase {
+                    case .active(let location):
+                        NSCursor.crosshair.set()
+                        hoverSamplePoint = location
+                        hoveredSampleColor = g.sampleImageColor(at: location, in: artworkSize)
+                    case .ended:
+                        NSCursor.arrow.set()
+                        hoverSamplePoint = nil
+                        hoveredSampleColor = nil
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            hoverSamplePoint = value.location
+                            hoveredSampleColor = g.sampleImageColor(at: value.location, in: artworkSize)
+                        }
+                        .onEnded { value in
+                            if let sampled = g.sampleImageColor(at: value.location, in: artworkSize) {
+                                onSample(sampled)
+                            }
+                        }
+                )
+
+            if let point = hoverSamplePoint, let color = hoveredSampleColor {
+                ZStack {
+                    CheckerboardView(squareSize: 5)
+                        .clipShape(Circle())
+                    Circle()
+                        .fill(Color(nsColor: color))
+                }
+                .frame(width: 28, height: 28)
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color.white, lineWidth: 2.5)
+                )
+                .shadow(color: .black.opacity(0.35), radius: 4, x: 0, y: 2)
+                .position(
+                    x: min(max(point.x, 18), artworkSize - 18),
+                    y: max(point.y - 26, 18)
+                )
+                .allowsHitTesting(false)
+            }
+        }
+        .onDisappear {
+            NSCursor.arrow.set()
+            hoverSamplePoint = nil
+            hoveredSampleColor = nil
+        }
+    }
+}
+
+private enum ColorPickerTab: String, CaseIterable, Identifiable {
+    case grid = "Grid"
+    case spectrum = "Spectrum"
+    case sliders = "Sliders"
+
+    var id: String { rawValue }
+}
+
+private struct ModernColorPickerPopover: View {
+    @EnvironmentObject var g: GlobalVariables
+    @Binding var selectedColor: NSColor
+    @Binding var isPresented: Bool
+    @State private var activeTab: ColorPickerTab = .grid
+
+    private var srgbColor: NSColor {
+        selectedColor.usingColorSpace(.sRGB) ?? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+    }
+
+    private var opaqueNSColor: NSColor {
+        let c = srgbColor
+        return NSColor(srgbRed: c.redComponent, green: c.greenComponent, blue: c.blueComponent, alpha: 1.0)
+    }
+
+    private var currentAlpha: CGFloat {
+        srgbColor.alphaComponent
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // Header
+            HStack {
+                Button {
+                    isPresented = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        if g.selectedImage != nil {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                g.isSamplingImageColor = true
+                            }
+                        } else {
+                            g.showToast(
+                                ExportToast(
+                                    title: "No Image Loaded",
+                                    subtitle: "Drop or open an image to sample colors from it.",
+                                    outputURL: nil,
+                                    isError: false
+                                )
+                            )
+                        }
+                    }
+                } label: {
+                    Image(systemName: "eyedropper")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Color.primary.opacity(0.08)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Sample Color from Image")
+
+                Spacer()
+
+                Text("Colors")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+
+                Spacer()
+
+                Button {
+                    isPresented = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Color.primary.opacity(0.08)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Close")
+            }
+
+            // Segmented Tabs
+            Picker("", selection: $activeTab) {
+                ForEach(ColorPickerTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            // Picker Body
+            Group {
+                switch activeTab {
+                case .grid:
+                    ColorGridPickerView(selectedColor: $selectedColor)
+                case .spectrum:
+                    ColorSpectrumPickerView(selectedColor: $selectedColor)
+                case .sliders:
+                    ColorSlidersPickerView(selectedColor: $selectedColor)
+                }
+            }
+            .frame(height: 186)
+
+            // Opacity Section
+            VStack(alignment: .leading, spacing: 6) {
+                Text("OPACITY")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 10) {
+                    OpacitySliderView(
+                        alpha: Binding(
+                            get: { currentAlpha },
+                            set: { newAlpha in
+                                let c = srgbColor
+                                selectedColor = NSColor(
+                                    srgbRed: c.redComponent,
+                                    green: c.greenComponent,
+                                    blue: c.blueComponent,
+                                    alpha: min(max(newAlpha, 0), 1)
+                                )
+                            }
+                        ),
+                        opaqueColor: Color(nsColor: opaqueNSColor),
+                        currentColor: Color(nsColor: srgbColor)
+                    )
+
+                    Text("\(Int(round(currentAlpha * 100)))%")
+                        .font(.caption.monospacedDigit().weight(.medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.primary.opacity(0.08))
+                        )
+                }
+            }
+
+            Divider()
+
+            // Bottom Swatch Dock
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    CheckerboardView(squareSize: 6)
+                    Color(nsColor: selectedColor)
+                }
+                .frame(width: 48, height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.75)
+                )
+
+                let columns = Array(repeating: GridItem(.fixed(24), spacing: 7), count: 5)
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 7) {
+                    ForEach(Array(g.savedSwatches.enumerated()), id: \.offset) { index, swatch in
+                        let isSelected = nsColorsMatch(selectedColor, swatch)
+                        Button {
+                            selectedColor = swatch
+                        } label: {
+                            ZStack {
+                                CheckerboardView(squareSize: 5)
+                                    .frame(width: 20, height: 20)
+                                    .clipShape(Circle())
+                                Circle()
+                                    .fill(Color(nsColor: swatch))
+                                    .frame(width: 20, height: 20)
+                            }
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.75)
+                            )
+                            .padding(2)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.75)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("Remove Swatch", role: .destructive) {
+                                g.removeSavedSwatch(at: index)
+                            }
+                        }
+                    }
+
+                    Button {
+                        g.addSavedSwatch(selectedColor)
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 20, height: 20)
+                            .background(Circle().fill(Color.primary.opacity(0.10)))
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+                            )
+                            .padding(2)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Save Current Color")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(14)
+        .frame(width: 268)
+    }
+}
+
+private struct ColorGridPickerView: View {
+    @Binding var selectedColor: NSColor
+
+    private static let hueColumns: [CGFloat] = [
+        0.55, 0.61, 0.72, 0.78, 0.88, 0.98, 0.03, 0.08, 0.12, 0.16, 0.23, 0.34
+    ]
+
+    private static let palette: [[NSColor]] = {
+        var rows: [[NSColor]] = []
+
+        // Row 0: 12-step grayscale from white to black
+        let grayRow = (0..<12).map { col -> NSColor in
+            let white = 1.0 - (CGFloat(col) / 11.0)
+            return NSColor(srgbRed: white, green: white, blue: white, alpha: 1.0)
+        }
+        rows.append(grayRow)
+
+        // Rows 1..9: 12 hues transitioning from deep dark tones to light pastel tints
+        for row in 1..<10 {
+            let t = CGFloat(row - 1) / 8.0 // 0 (darkest) ... 1 (lightest)
+            let brightness: CGFloat
+            let saturation: CGFloat
+            if t <= 0.45 {
+                let k = t / 0.45
+                brightness = 0.26 + k * 0.74
+                saturation = 0.92 + k * 0.08
+            } else {
+                let k = (t - 0.45) / 0.55
+                brightness = 1.0
+                saturation = 1.0 - k * 0.80
+            }
+
+            let hueRow = hueColumns.map { hue in
+                NSColor(hue: hue, saturation: saturation, brightness: brightness, alpha: 1.0)
+                    .usingColorSpace(.sRGB) ?? .white
+            }
+            rows.append(hueRow)
+        }
+        return rows
+    }()
+
     var body: some View {
         GeometryReader { geo in
-            ZStack {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(.white)
-                    .frame(width:280,height: 250) // The size of drop image area
-                    .overlay(
-                        Group {
-                            GeometryReader { geometry in
-                                // dash line around the drop location
-                                RoundedRectangle(cornerRadius: 27.1)
-                                    .stroke(g.dragOver ? Color.blue : Color.gray.opacity(0.5), style: StrokeStyle(lineWidth: 3, dash:[4]))
-                                    .frame(width: geometry.size.width * 0.85, height: geometry.size.height * 0.85)
-                                    .background(g.dragOver ? Color.blue.opacity(0.1) : Color.white) // If nothing dragged onto section
-                                    .cornerRadius(27.1)
-                                    .position(x: geometry.frame(in: .local).midX, y:geometry.frame(in: .local).midY)
-                                
-                                VStack {
-                                    //Spacer()
-                                    // If the image is selected - Preview of the image
-                                    if g.selectedImage != nil {
-                                        GeometryReader { geo in
-                                            let localFrame = geo.frame(in: .local)
-                                            let ww = g.enablePadding ? g.imgW - 20 : g.imgW
-                                            let hh = g.enablePadding ? g.imgH - 20 : g.imgH
-                                            VStack {
-                                                ZStack {
-                                                    RoundedRectangle(cornerRadius: g.enableRoundedCorners ? 27.1 : 0)
-                                                        .frame(width: ww , height: hh)
-                                                        .shadow(radius: g.enableIconShadow ? 10 : 0)
-                                                    
-                                    Image(nsImage: g.selectedImage!)
-                                        .resizable()
-                                        .frame(width: ww , height: hh)
-                                        .background(Color(g.selectedBackgroundColor))
-                                        .cornerRadius(g.enableRoundedCorners ? 27.1 : 0)
-                                                        
-                                                }.position(x:localFrame.midX, y: localFrame.maxY)
-                                                
-                                            }
+            let cellWidth = geo.size.width / 12.0
+            let cellHeight = geo.size.height / 10.0
+
+            ZStack(alignment: .topLeading) {
+                VStack(spacing: 0) {
+                    ForEach(0..<10, id: \.self) { row in
+                        HStack(spacing: 0) {
+                            ForEach(0..<12, id: \.self) { col in
+                                let cellColor = Self.palette[row][col]
+                                let isMatched = nsColorsMatchOpaque(selectedColor, cellColor)
+
+                                Rectangle()
+                                    .fill(Color(nsColor: cellColor))
+                                    .frame(width: cellWidth, height: cellHeight)
+                                    .overlay {
+                                        if isMatched {
+                                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                                .stroke(Color.white, lineWidth: 2)
+                                                .shadow(color: .black.opacity(0.45), radius: 1)
                                         }
                                     }
-                                    
-                                    // If no image is selected
-                                    if g.selectedImage == nil {
-                                        ZStack {
-                                            GeometryReader { geo in
-                                                let localFrame = geo.frame(in: .local)
-                                                Image("imgcolor")
-                                                    .resizable()
-                                                    .scaleEffect(g.dragOver ? 1.0 : 0.1)
-                                                    .position(x:g.dragOver ? localFrame.midX : localFrame.midX, y: localFrame.maxY - 20)
-                                                
-                                                Image("drag")
-                                                    .resizable()
-                                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                                    .position(x: localFrame.midX + 10, y: g.dragOver ? localFrame.maxY  : localFrame.maxY - 15)
-                                                    .opacity(g.dragOver ? 0 : 1)
-                                            }
-                                        }.frame(width: g.imgW, height: g.imgH)
-                                    }
-                                    
-                                    // Display the text always
-                                    GeometryReader { geo in
-                                        let localFrame = geo.frame(in: .local)
-                                        VStack {
-                                            
-                                            HStack {
-                                                Text("Drag your image here or ")
-                                                    .foregroundColor(.gray)
-                                                    .font(.subheadline)
-                                                
-                                                Text("Browse")
-                                                    .foregroundColor(.blue)
-                                                    .font(.headline).bold()
-                                                    .padding(-6)
-                                                    .onHover { isHover in
-                                                        if isHover {
-                                                            NSCursor.pointingHand.set()
-                                                        }else{
-                                                            NSCursor.arrow.set()
-                                                        }
-                                                    }
-                                            }
-                                        }.position(x:localFrame.midX, y: localFrame.maxY + 20)
-                                        
-                                        //-------------------------------------------------------------------------------
-                                        // ICON OPTIONS
-                                        //-------------------------------------------------------------------------------
-                                        if g.selectedImage != nil {
-                                            // Toggle for enabling ROUNDED corners
-                                            VStack(alignment: .leading, spacing: 1) {
-                                                Text("Options")
-                                                    .font(.callout)
-                                                
-                                                HStack {
-                                                    Text("Enable Rounded Corners")
-                                                        .font(.footnote)
-                                                        .foregroundColor(.gray)
-                                                    Spacer()
-                                                    
-                                                    Toggle(isOn: $g.enableRoundedCorners) {
-                                                        //Label("Flag", systemImage: "flag.fill")
-                                                    }
-                                                    .toggleStyle(SwitchToggleStyle())
-                                                    .labelsHidden()
-                                                    .scaleEffect(0.7)
-                                                    .offset(x:5)
-                                                }
-                                                
-                                                //.position(x: localFrame.midX, y: 0) // Position the toggle
-                                                
-                                                HStack {
-                                                    Text("Enable Subtle Shadow")
-                                                        .font(.footnote)
-                                                        .foregroundColor(.gray)
-                                                    Spacer()
-                                                    
-                                                    Toggle(isOn: $g.enableIconShadow) {
-                                                    }
-                                                    .toggleStyle(SwitchToggleStyle())
-                                                    .labelsHidden()
-                                                    .fixedSize()
-                                                    .scaleEffect(0.7)
-                                                    .offset(x:5)
-                                                }
-                                                
-                                                HStack {
-                                                    Text("Enable Original Padding")
-                                                        .font(.footnote)
-                                                        .foregroundColor(.gray)
-                                                    Spacer()
-                                                    
-                                                    Toggle(isOn: $g.enablePadding) {
-                                                    }
-                                                    .toggleStyle(SwitchToggleStyle())
-                                                    .labelsHidden()
-                                                    .fixedSize()
-                                                    .scaleEffect(0.7)
-                                                    .offset(x:5)
-                                                }
-                                                
-                                                HStack {
-                                                    Text("Set PNG Background Color")
-                                                        .font(.footnote)
-                                                        .foregroundColor(.gray)
-                                                        .offset(y:3)
-                                                    Spacer()
-                                                    
-                                                    
-                                                    // Custom color picker
-                                                    ColorPicker("", selection: Binding(
-                                                        get: { Color(g.selectedBackgroundColor) },
-                                                        set: { newColor in
-                                                            g.colorOption = "custom"
-                                                            // Ensure you handle the optional binding for cgColor safely
-                                                            if let cgColor = newColor.cgColor {
-                                                                g.selectedBackgroundColor = NSColor(cgColor: cgColor) ?? NSColor.white
-                                                            }
-                                                        }
-                                                    ))
-                                                    .labelsHidden() // 1. Hides the empty label spacing
-                                                    .frame(width: 15, height: 15) // 2. MUST be a square for a perfect circle
-                                                    .clipShape(Circle()) // 3. Crops the view into a circle
-                                                    .overlay(Circle().stroke(Color.blue.opacity(1), lineWidth: 1))
-                                                    .offset(x:-10, y:3)
-                                                    .help("Custom background color")
-                                                    
-                                                }
-                                            }
-                                            //--------------------------------------------------------------------------
-                                            // Stroke Around Options
-                                            //--------------------------------------------------------------------------
-                                            .padding(.all, 12)
-                                            //.frame(width: g.win.size.width - 70, height: 300)
-                                            .background(Color.white.opacity(0.05))
-                                            .cornerRadius(10)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 10)
-                                                    .strokeBorder(Color.secondary.opacity(0.4), antialiased: false)
-                                                //.stroke(Color.secondary.opacity(0.5), lineWidth: 1) // Stroke color and width
-                                                    
-                                            )
-                                            .position(x: localFrame.midX, y: localFrame.maxY + 95) // Position the toggle
-                                        }
-                                    }
-
-                                }
-                            }
-                        }
-                    ) // Inside The content
-                    .onDrop(of: ["public.file-url"], isTargeted: Binding<Bool>(get: { g.dragOver }, set: { g.dragOver = $0 }).animation()) { providers in
-
-                        providers.first?.loadDataRepresentation(forTypeIdentifier: "public.file-url", completionHandler: { data, error in
-
-                            if let imageData = data, let path = NSString(data: imageData, encoding: String.Encoding.utf8.rawValue), // Use UTF-8 encoding
-                               let url = URL(string: path as String) {
-
-                                // Ensure updates to the model happen on the main thread
-                                DispatchQueue.main.async {
-                                    g.imagePath = url.path
-                                    g.selectedImageName = url.deletingPathExtension().lastPathComponent
-                                    if let image = NSImage(contentsOf: url) {
-                                        g.selectedImage = image
-                                    }
-                                }
-                            }
-                        })
-                        return true
-                    } // Show dropped image
-                    .onTapGesture {
-                        selectFileFromSystem(g:g)
-                    } // Show Browse window
-            }
-            .frame(maxWidth: .infinity, alignment: .top)
-            .padding(.top, g.selectedImage == nil ? 20 : 0)
-        }.environmentObject(g.win)
-    }
-}
-
-
-// ONLY CREATE ICONSET FOLDER
-struct GenerateView_ICONSET: View {
-    @EnvironmentObject var g: GlobalVariables // Access the global variables
-
-    var body: some View {
-        // After the image is displayed in the container, show the Convert <Button>
-        if g.selectedImage != nil {
-            VStack {
-                Spacer(minLength: 185)
-                HStack {
-                    Button("Generate .iconset") {
-                        let openPanel = createOpenPanel(defaultDirectory: URL(fileURLWithPath: NSHomeDirectory()))
-
-                        // Show the panel and handle the user's selection
-                        openPanel.begin { response in
-                            if response == .OK, let selectedDirectory = openPanel.url {
-                                g.destinationPath = selectedDirectory.path
-                                
-                                // Generate images
-                                runShellCommand(g: g)
-                                generateCombinedIcns(g: g)
                             }
                         }
                     }
                 }
-                Spacer() // Optional: Space below the button
             }
-            .frame(maxHeight: .infinity) // Ensure VStack takes full height
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let col = min(max(Int(value.location.x / cellWidth), 0), 11)
+                        let row = min(max(Int(value.location.y / cellHeight), 0), 9)
+                        let picked = Self.palette[row][col]
+                        let existingAlpha = selectedColor.usingColorSpace(.sRGB)?.alphaComponent ?? 1.0
+                        let nextAlpha = existingAlpha > 0.05 ? existingAlpha : 1.0
+                        selectedColor = NSColor(
+                            srgbRed: picked.redComponent,
+                            green: picked.greenComponent,
+                            blue: picked.blueComponent,
+                            alpha: nextAlpha
+                        )
+                    }
+            )
         }
+    }
+
+    private func nsColorsMatchOpaque(_ lhs: NSColor, _ rhs: NSColor) -> Bool {
+        guard let a = lhs.usingColorSpace(.sRGB),
+              let b = rhs.usingColorSpace(.sRGB) else {
+            return false
+        }
+        let tolerance: CGFloat = 0.025
+        return abs(a.redComponent - b.redComponent) < tolerance
+            && abs(a.greenComponent - b.greenComponent) < tolerance
+            && abs(a.blueComponent - b.blueComponent) < tolerance
     }
 }
 
+private struct ColorSpectrumPickerView: View {
+    @Binding var selectedColor: NSColor
 
-struct GenerateView_ICNS: View {
-    @EnvironmentObject var g: GlobalVariables // Access the global variables
+    private var hsbPosition: (x: CGFloat, y: CGFloat, opaque: NSColor) {
+        let srgb = selectedColor.usingColorSpace(.sRGB) ?? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        var h: CGFloat = 0
+        var s: CGFloat = 0
+        var b: CGFloat = 1
+        var a: CGFloat = 1
+        srgb.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
 
-    var allTogglesOff: Bool {
-        return !g.isToggled_All && !g.isToggled_16 && !g.isToggled_32 && !g.isToggled_64 && !g.isToggled_128 && !g.isToggled_256 && !g.isToggled_512 && !g.isToggled_1024
+        let y: CGFloat
+        if b < 0.999 {
+            y = 0.5 + (1.0 - b) * 0.5
+        } else {
+            y = s * 0.5
+        }
+        let opaque = NSColor(srgbRed: srgb.redComponent, green: srgb.greenComponent, blue: srgb.blueComponent, alpha: 1.0)
+        return (min(max(h, 0), 1), min(max(y, 0), 1), opaque)
     }
+
     var body: some View {
-        VStack {
-            Spacer(minLength: 150)
-            if g.selectedImage != nil {
-                Spacer()
-                HStack {
-                    if #available(macOS 14.0, *) {
-                        Toggle("All", isOn: $g.isToggled_All)
-                            .onChange(of: g.isToggled_All) {
-                                oldvalue, newValue in
-                                //if newValue {
-                                g.isToggled_16 = newValue
-                                g.isToggled_32 = newValue
-                                g.isToggled_64 = newValue
-                                g.isToggled_128 = newValue
-                                g.isToggled_256 = newValue
-                                g.isToggled_512 = newValue
-                                g.isToggled_1024 = newValue
-                                //}
-                            }
-                    }else{
-                        Toggle("All", isOn: $g.isToggled_All)
-                            .onChange(of: g.isToggled_All) {
-                                newValue in
-                                //if newValue {
-                                g.isToggled_16 = newValue
-                                g.isToggled_32 = newValue
-                                g.isToggled_64 = newValue
-                                g.isToggled_128 = newValue
-                                g.isToggled_256 = newValue
-                                g.isToggled_512 = newValue
-                                g.isToggled_1024 = newValue
-                                //}
-                            }
-                    }
-                    Toggle("16x16", isOn: $g.isToggled_16)
-                    Toggle("32x32", isOn: $g.isToggled_32)
-                    Toggle("64x64", isOn: $g.isToggled_64)
-                } // Toggle buttons first row
-                HStack {
-                    Toggle("128x128", isOn: $g.isToggled_128)
-                    Toggle("256x256", isOn: $g.isToggled_256)
-                    Toggle("512x512", isOn: $g.isToggled_512)
-                    Toggle("1024x1024", isOn: $g.isToggled_1024)
-                } // Toggle buttons second row
-                Spacer(minLength: 5)
+        GeometryReader { geo in
+            let pos = hsbPosition
+            let reticleX = pos.x * geo.size.width
+            let reticleY = pos.y * geo.size.height
 
-                HStack {
-                    Button("Generate .icns") {
-                        let openPanel = createOpenPanel(defaultDirectory: URL(fileURLWithPath: NSHomeDirectory()))
-                        
-                        // Show the panel and handle the user's selection
-                        openPanel.begin { response in
-                            if response == .OK, let selectedDirectory = openPanel.url {
-                                g.destinationPath = selectedDirectory.path
-                                
-                                if(g.isToggled_16 == true) {
-                                    runShellCommand2(res:16,g:g)
-                                }
-                                
-                                if(g.isToggled_32 == true) {
-                                    runShellCommand2(res:32, g:g)
-                                }
-                                
-                                if(g.isToggled_64 == true) {
-                                    runShellCommand2(res:64, g:g)
-                                }
-                                
-                                if(g.isToggled_128 == true) {
-                                    runShellCommand2(res:128, g:g)
-                                }
-                                
-                                if(g.isToggled_256 == true) {
-                                    runShellCommand2(res:256, g:g)
-                                }
-                                
-                                if(g.isToggled_512 == true) {
-                                    runShellCommand2(res:512, g:g)
-                                }
-                                
-                                if(g.isToggled_1024 == true) {
-                                    runShellCommand2(res:1024, g:g)
-                                }
-                            }
+            ZStack {
+                LinearGradient(
+                    colors: (0...12).map { step in
+                        Color(hue: Double(step) / 12.0, saturation: 1, brightness: 1)
+                    },
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+
+                LinearGradient(
+                    stops: [
+                        .init(color: .white, location: 0.0),
+                        .init(color: .clear, location: 0.5),
+                        .init(color: .black, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+
+                Circle()
+                    .fill(Color(nsColor: pos.opaque))
+                    .frame(width: 16, height: 16)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.white, lineWidth: 2.5)
+                    )
+                    .shadow(color: .black.opacity(0.35), radius: 2, x: 0, y: 1)
+                    .position(x: reticleX, y: reticleY)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let nx = min(max(value.location.x / max(geo.size.width, 1), 0), 1)
+                        let ny = min(max(value.location.y / max(geo.size.height, 1), 0), 1)
+
+                        let saturation: CGFloat
+                        let brightness: CGFloat
+                        if ny <= 0.5 {
+                            saturation = ny * 2.0
+                            brightness = 1.0
+                        } else {
+                            saturation = 1.0
+                            brightness = max(0, 1.0 - (ny - 0.5) * 2.0)
                         }
-                        
-                        
+
+                        let existingAlpha = selectedColor.usingColorSpace(.sRGB)?.alphaComponent ?? 1.0
+                        let nextAlpha = existingAlpha > 0.05 ? existingAlpha : 1.0
+                        let hsbColor = NSColor(hue: nx, saturation: saturation, brightness: brightness, alpha: nextAlpha)
+                        selectedColor = hsbColor.usingColorSpace(.sRGB) ?? hsbColor
                     }
-                    .disabled(allTogglesOff)
-                } // Button
-                Spacer() // Optional: Space below the button
+            )
+        }
+    }
+}
+
+private struct ColorSlidersPickerView: View {
+    @Binding var selectedColor: NSColor
+    @State private var hexInput: String = ""
+
+    private var srgb: NSColor {
+        selectedColor.usingColorSpace(.sRGB) ?? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+    }
+
+    private func updateRGB(r: CGFloat? = nil, g: CGFloat? = nil, b: CGFloat? = nil) {
+        let current = srgb
+        let existingAlpha = current.alphaComponent > 0.05 ? current.alphaComponent : 1.0
+        selectedColor = NSColor(
+            srgbRed: r ?? current.redComponent,
+            green: g ?? current.greenComponent,
+            blue: b ?? current.blueComponent,
+            alpha: existingAlpha
+        )
+    }
+
+    private func formattedHex(from color: NSColor) -> String {
+        let c = color.usingColorSpace(.sRGB) ?? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        let r = Int(round(min(max(c.redComponent, 0), 1) * 255))
+        let g = Int(round(min(max(c.greenComponent, 0), 1) * 255))
+        let b = Int(round(min(max(c.blueComponent, 0), 1) * 255))
+        return String(format: "#%02X%02X%02X", r, g, b)
+    }
+
+    private func applyHex(_ raw: String) {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if cleaned.hasPrefix("#") {
+            cleaned.removeFirst()
+        }
+        guard cleaned.count == 6, let value = UInt64(cleaned, radix: 16) else {
+            hexInput = formattedHex(from: selectedColor)
+            return
+        }
+        let r = CGFloat((value >> 16) & 0xFF) / 255.0
+        let g = CGFloat((value >> 8) & 0xFF) / 255.0
+        let b = CGFloat(value & 0xFF) / 255.0
+        updateRGB(r: r, g: g, b: b)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ChannelGradientSlider(
+                label: "Red",
+                value: Binding(get: { srgb.redComponent }, set: { updateRGB(r: $0) }),
+                gradientColors: [
+                    Color(red: 0, green: srgb.greenComponent, blue: srgb.blueComponent),
+                    Color(red: 1, green: srgb.greenComponent, blue: srgb.blueComponent)
+                ],
+                thumbColor: Color(red: srgb.redComponent, green: srgb.greenComponent, blue: srgb.blueComponent)
+            )
+
+            ChannelGradientSlider(
+                label: "Green",
+                value: Binding(get: { srgb.greenComponent }, set: { updateRGB(g: $0) }),
+                gradientColors: [
+                    Color(red: srgb.redComponent, green: 0, blue: srgb.blueComponent),
+                    Color(red: srgb.redComponent, green: 1, blue: srgb.blueComponent)
+                ],
+                thumbColor: Color(red: srgb.redComponent, green: srgb.greenComponent, blue: srgb.blueComponent)
+            )
+
+            ChannelGradientSlider(
+                label: "Blue",
+                value: Binding(get: { srgb.blueComponent }, set: { updateRGB(b: $0) }),
+                gradientColors: [
+                    Color(red: srgb.redComponent, green: srgb.greenComponent, blue: 0),
+                    Color(red: srgb.redComponent, green: srgb.greenComponent, blue: 1)
+                ],
+                thumbColor: Color(red: srgb.redComponent, green: srgb.greenComponent, blue: srgb.blueComponent)
+            )
+
+            Spacer(minLength: 0)
+
+            HStack {
+                Text("Display P3 / sRGB Hex")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                TextField("#FFFFFF", text: $hexInput)
+                    .textFieldStyle(.plain)
+                    .font(.caption.monospaced().weight(.medium))
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 76)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.primary.opacity(0.08))
+                    )
+                    .onSubmit {
+                        applyHex(hexInput)
+                    }
             }
         }
-        .frame(maxHeight: .infinity) // Ensure VStack takes full height
-
+        .padding(.vertical, 4)
+        .onAppear {
+            hexInput = formattedHex(from: selectedColor)
+        }
+        .onChange(of: selectedColor) { newColor in
+            let nextHex = formattedHex(from: newColor)
+            if hexInput.uppercased() != nextHex {
+                hexInput = nextHex
+            }
+        }
     }
 }
 
-// File location choose dialog
-func createOpenPanel(defaultDirectory: URL? = nil) -> NSOpenPanel {
-    let openPanel = NSOpenPanel()
-    openPanel.canChooseFiles = false
-    openPanel.canChooseDirectories = true
-    openPanel.allowsMultipleSelection = false
-    openPanel.title = "Choose Destination" // Title of the dialog
-    openPanel.message = "Select a folder to save the .iconset" // Message displayed in the dialog
-    openPanel.prompt = "Choose" // Label for the confirmation button
-    
-    if let defaultDirectory = defaultDirectory {
-        openPanel.directoryURL = defaultDirectory // Set default directory
+private struct ChannelGradientSlider: View {
+    let label: String
+    @Binding var value: CGFloat
+    let gradientColors: [Color]
+    let thumbColor: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(label)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(Int(round(min(max(value, 0), 1) * 255)))")
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .foregroundStyle(.primary)
+            }
+
+            GeometryReader { geo in
+                let clamped = min(max(value, 0), 1)
+                let thumbDiameter: CGFloat = 16
+                let travel = max(geo.size.width - thumbDiameter, 1)
+                let offsetX = clamped * travel
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: gradientColors,
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+                        )
+
+                    Circle()
+                        .fill(thumbColor)
+                        .frame(width: thumbDiameter, height: thumbDiameter)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Color.white, lineWidth: 2)
+                        )
+                        .shadow(color: .black.opacity(0.3), radius: 2, x: 0, y: 1)
+                        .offset(x: offsetX)
+                }
+                .contentShape(Capsule())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { drag in
+                            let pos = min(max(drag.location.x - thumbDiameter / 2, 0), travel)
+                            value = pos / travel
+                        }
+                )
+            }
+            .frame(height: 16)
+        }
     }
-    
-    return openPanel
 }
+
+private struct OpacitySliderView: View {
+    @Binding var alpha: CGFloat
+    let opaqueColor: Color
+    let currentColor: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let clamped = min(max(alpha, 0), 1)
+            let thumbDiameter: CGFloat = 20
+            let travel = max(geo.size.width - thumbDiameter, 1)
+            let offsetX = clamped * travel
+
+            ZStack(alignment: .leading) {
+                ZStack {
+                    CheckerboardView(squareSize: 5)
+                    LinearGradient(
+                        colors: [opaqueColor.opacity(0), opaqueColor],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                }
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+                )
+
+                ZStack {
+                    CheckerboardView(squareSize: 4)
+                        .clipShape(Circle())
+                    Circle()
+                        .fill(currentColor)
+                }
+                .frame(width: thumbDiameter, height: thumbDiameter)
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color.white, lineWidth: 2.5)
+                )
+                .shadow(color: .black.opacity(0.32), radius: 2, x: 0, y: 1)
+                .offset(x: offsetX)
+            }
+            .contentShape(Capsule())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        let pos = min(max(drag.location.x - thumbDiameter / 2, 0), travel)
+                        alpha = pos / travel
+                    }
+            )
+        }
+        .frame(height: 22)
+    }
+}
+
+private struct InspectorToggleRow: View {
+    let title: String
+    @Binding var isOn: Bool
+
+    init(_ title: String, isOn: Binding<Bool>) {
+        self.title = title
+        self._isOn = isOn
+    }
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .font(.callout)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 8)
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private struct InspectorSection<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+                .padding(.horizontal, 4)
+
+            VStack(alignment: .leading, spacing: 6) {
+                content
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            )
+        }
+    }
+}
+
+// MARK: - Liquid Glass Compatibility Modifiers
+
+private struct AdaptiveGlassContainer<Content: View>: View {
+    let spacing: CGFloat
+    @ViewBuilder let content: Content
+
+    init(spacing: CGFloat = 8, @ViewBuilder content: () -> Content) {
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    var body: some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                HStack(spacing: spacing) {
+                    content
+                }
+            }
+        } else {
+            HStack(spacing: spacing) {
+                content
+            }
+        }
+    }
+}
+
+private enum HoverPhaseCompat {
+    case active(CGPoint)
+    case ended
+}
+
+extension View {
+    @ViewBuilder
+    func adaptiveGlassCapsule() -> some View {
+        if #available(macOS 26.0, *) {
+            self.glassEffect(.regular, in: .capsule)
+        } else {
+            self
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                )
+        }
+    }
+
+    @ViewBuilder
+    func adaptiveInteractiveGlassCapsule(tint: Color? = nil) -> some View {
+        if #available(macOS 26.0, *) {
+            if let tint {
+                self.glassEffect(.regular.tint(tint).interactive(), in: .capsule)
+            } else {
+                self.glassEffect(.regular.interactive(), in: .capsule)
+            }
+        } else {
+            self
+                .background {
+                    if let tint {
+                        Capsule().fill(tint)
+                    } else {
+                        Capsule().fill(.regularMaterial)
+                    }
+                }
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                )
+        }
+    }
+
+    @ViewBuilder
+    fileprivate func applyContinuousHover(perform action: @escaping (HoverPhaseCompat) -> Void) -> some View {
+        if #available(macOS 13.0, *) {
+            self.onContinuousHover { phase in
+                switch phase {
+                case .active(let location):
+                    action(.active(location))
+                case .ended:
+                    action(.ended)
+                }
+            }
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func adaptiveGlassProminentButton() -> some View {
+        if #available(macOS 26.0, *) {
+            self.buttonStyle(.glassProminent)
+        } else {
+            self.buttonStyle(.borderedProminent)
+        }
+    }
+
+    @ViewBuilder
+    func adaptiveGlassButton() -> some View {
+        if #available(macOS 26.0, *) {
+            self.buttonStyle(.glass)
+        } else {
+            self.buttonStyle(.bordered)
+        }
+    }
+
+    @ViewBuilder
+    func adaptiveInspector<Content: View>(
+        isPresented: Binding<Bool>,
+        @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
+        if #available(macOS 14.0, *) {
+            self.inspector(isPresented: isPresented) {
+                content()
+                    .inspectorColumnWidth(min: 256, ideal: 280, max: 320)
+            }
+        } else {
+            HStack(spacing: 0) {
+                self
+                if isPresented.wrappedValue {
+                    Divider()
+                    content()
+                        .frame(width: 280)
+                        .background(.regularMaterial)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Thread-Safe Export Engine
+
+struct ExportConfiguration: Sendable {
+    let imagePath: String
+    let imageName: String
+    let destinationPath: String
+    let mode: IconExportMode
+    let resolutions: [Int]
+    let enableRoundedCorners: Bool
+    let enableIconShadow: Bool
+    let enablePadding: Bool
+    let bgRed: CGFloat
+    let bgGreen: CGFloat
+    let bgBlue: CGFloat
+    let bgAlpha: CGFloat
+}
+
+struct ExportResult: Sendable {
+    let outputURL: URL
+    let sipsLog: String
+    let iconutilLog: String
+}
+
+enum IconGeneratorError: LocalizedError {
+    case unreadableSourceImage(String)
+    case renderingFailed(Int)
+    case processFailed(tool: String, status: Int32, details: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unreadableSourceImage(let path):
+            return "Could not decode image at \(URL(fileURLWithPath: path).lastPathComponent)."
+        case .renderingFailed(let size):
+            return "Failed to render \(size)×\(size) icon artwork."
+        case .processFailed(let tool, let status, let details):
+            let trimmed = details.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty
+                ? "\(tool) exited with status \(status)."
+                : "\(tool) error: \(trimmed)"
+        }
+    }
+}
+
+enum IconGenerator {
+    static func export(config: ExportConfiguration) async throws -> ExportResult {
+        try await Task.detached(priority: .userInitiated) {
+            guard let sourceImage = NSImage(contentsOfFile: config.imagePath),
+                  let sourceCGImage = extractCGImage(from: sourceImage) else {
+                throw IconGeneratorError.unreadableSourceImage(config.imagePath)
+            }
+
+            switch config.mode {
+            case .iconset:
+                return try exportIconset(sourceCGImage: sourceCGImage, config: config)
+            case .icns:
+                return try exportIndividualIcns(sourceCGImage: sourceCGImage, config: config)
+            }
+        }.value
+    }
+
+    private static func exportIconset(sourceCGImage: CGImage, config: ExportConfiguration) throws -> ExportResult {
+        let destinationURL = URL(fileURLWithPath: config.destinationPath)
+        let iconSetURL = destinationURL.appendingPathComponent("\(config.imageName).iconset")
+        let outputIcnsURL = destinationURL.appendingPathComponent("\(config.imageName).icns")
+
+        try FileManager.default.createDirectory(at: iconSetURL, withIntermediateDirectories: true)
+
+        let baseSizes = [16, 32, 128, 256, 512]
+        var sipsLogs: [String] = []
+
+        for base in baseSizes {
+            for scale in [1, 2] {
+                let pixelSize = base * scale
+                guard let pngData = renderIconPNGData(from: sourceCGImage, size: pixelSize, config: config) else {
+                    throw IconGeneratorError.renderingFailed(pixelSize)
+                }
+
+                let fileName = "icon_\(base)x\(base)\(scale == 2 ? "@2x" : "").png"
+                let fileURL = iconSetURL.appendingPathComponent(fileName)
+                try pngData.write(to: fileURL)
+
+                let sipsOutput = try runTool(
+                    executablePath: "/usr/bin/sips",
+                    arguments: [
+                        "-s", "format", "png",
+                        "-z", "\(pixelSize)", "\(pixelSize)",
+                        fileURL.path,
+                        "--out", fileURL.path
+                    ]
+                )
+                if !sipsOutput.isEmpty {
+                    sipsLogs.append(sipsOutput)
+                }
+            }
+        }
+
+        let iconutilOutput = try runTool(
+            executablePath: "/usr/bin/iconutil",
+            arguments: ["-c", "icns", iconSetURL.path, "-o", outputIcnsURL.path]
+        )
+
+        return ExportResult(
+            outputURL: outputIcnsURL,
+            sipsLog: sipsLogs.joined(separator: "\n"),
+            iconutilLog: iconutilOutput
+        )
+    }
+
+    private static func exportIndividualIcns(sourceCGImage: CGImage, config: ExportConfiguration) throws -> ExportResult {
+        let destinationURL = URL(fileURLWithPath: config.destinationPath)
+        var sipsLogs: [String] = []
+        var generatedURLs: [URL] = []
+
+        for res in config.resolutions {
+            guard let pngData = renderIconPNGData(from: sourceCGImage, size: res, config: config) else {
+                throw IconGeneratorError.renderingFailed(res)
+            }
+
+            let tempPNGURL = destinationURL.appendingPathComponent("\(config.imageName)_\(res)x\(res)_tmp.png")
+            let outputICNSURL = destinationURL.appendingPathComponent("\(config.imageName)_\(res)x\(res).icns")
+
+            try pngData.write(to: tempPNGURL)
+            defer {
+                try? FileManager.default.removeItem(at: tempPNGURL)
+            }
+
+            let dpi = [32, 64, 256, 512, 1024].contains(res) ? "144" : "72"
+            let convertLog = try runTool(
+                executablePath: "/usr/bin/sips",
+                arguments: [
+                    "--setProperty", "dpiWidth", dpi,
+                    "--setProperty", "dpiHeight", dpi,
+                    "-s", "format", "icns",
+                    "-z", "\(res)", "\(res)",
+                    tempPNGURL.path,
+                    "--out", outputICNSURL.path
+                ]
+            )
+            if !convertLog.isEmpty {
+                sipsLogs.append(convertLog)
+            }
+
+            let previewLog = try runTool(
+                executablePath: "/usr/bin/sips",
+                arguments: ["-i", outputICNSURL.path]
+            )
+            if !previewLog.isEmpty {
+                sipsLogs.append(previewLog)
+            }
+
+            generatedURLs.append(outputICNSURL)
+        }
+
+        let finalURL = generatedURLs.count == 1 ? generatedURLs[0] : destinationURL
+        return ExportResult(
+            outputURL: finalURL,
+            sipsLog: sipsLogs.joined(separator: "\n"),
+            iconutilLog: ""
+        )
+    }
+
+    private static func renderIconPNGData(from sourceCGImage: CGImage, size: Int, config: ExportConfiguration) -> Data? {
+        guard size > 0,
+              let bitmapRep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: size,
+                pixelsHigh: size,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+              ),
+              let graphicsContext = NSGraphicsContext(bitmapImageRep: bitmapRep) else {
+            return nil
+        }
+
+        let cgContext = graphicsContext.cgContext
+        cgContext.interpolationQuality = .high
+        cgContext.clear(CGRect(x: 0, y: 0, width: size, height: size))
+
+        let scaledSize: Int
+        if config.enablePadding {
+            switch size {
+            case 1024: scaledSize = 824
+            case 512: scaledSize = 412
+            case 256: scaledSize = 206
+            case 128: scaledSize = 103
+            case 64: scaledSize = 52
+            case 32: scaledSize = 28
+            case 16: scaledSize = 14
+            default: scaledSize = Int(round(Double(size) * (824.0 / 1024.0)))
+            }
+        } else {
+            scaledSize = size
+        }
+
+        let xOffset = CGFloat(size - scaledSize) / 2.0
+        let yOffset = CGFloat(size - scaledSize) / 2.0
+        let targetRect = CGRect(x: xOffset, y: yOffset, width: CGFloat(scaledSize), height: CGFloat(scaledSize))
+        let radius = config.enableRoundedCorners ? 0.225 * CGFloat(scaledSize) : 0
+        let roundedPath = CGPath(roundedRect: targetRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+
+        if config.enableIconShadow {
+            cgContext.saveGState()
+            let shadowBlur = floor(Double(scaledSize) * 0.034)
+            let shadowOffset = CGSize(width: 0, height: -max(1.0, Double(scaledSize) * 0.004))
+            cgContext.setShadow(
+                offset: shadowOffset,
+                blur: CGFloat(shadowBlur),
+                color: NSColor.black.withAlphaComponent(0.3).cgColor
+            )
+            cgContext.addPath(roundedPath)
+            cgContext.setFillColor(NSColor.black.cgColor)
+            cgContext.fillPath()
+            cgContext.restoreGState()
+        }
+
+        cgContext.saveGState()
+        cgContext.addPath(roundedPath)
+        cgContext.clip()
+
+        if config.bgAlpha > 0 {
+            let bgColor = NSColor(
+                srgbRed: config.bgRed,
+                green: config.bgGreen,
+                blue: config.bgBlue,
+                alpha: config.bgAlpha
+            )
+            cgContext.setFillColor(bgColor.cgColor)
+            cgContext.fill(targetRect)
+        }
+
+        cgContext.draw(sourceCGImage, in: targetRect)
+        cgContext.restoreGState()
+
+        return bitmapRep.representation(using: .png, properties: [:])
+    }
+
+    private static func extractCGImage(from image: NSImage) -> CGImage? {
+        if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            return cgImage
+        }
+        guard let tiffData = image.tiffRepresentation,
+              let bitmapRep = NSBitmapImageRep(data: tiffData) else {
+            return nil
+        }
+        return bitmapRep.cgImage
+    }
+
+    private static func runTool(executablePath: String, arguments: [String]) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executablePath)
+        process.arguments = arguments
+
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+
+        try process.run()
+        process.waitUntilExit()
+
+        let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+        let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        let outText = String(data: outData, encoding: .utf8) ?? ""
+        let errText = String(data: errData, encoding: .utf8) ?? ""
+
+        if process.terminationStatus != 0 {
+            let details = errText.isEmpty ? outText : errText
+            throw IconGeneratorError.processFailed(
+                tool: URL(fileURLWithPath: executablePath).lastPathComponent,
+                status: process.terminationStatus,
+                details: details
+            )
+        }
+
+        return outText
+    }
+}
+
+// MARK: - Previews
 
 struct ContentView_Previews: PreviewProvider {
     static var previews: some View {
         ContentView()
-    }
-}
-
-// Global function to resize the window
-func resizeWindow(g: GlobalVariables, to size: CGSize) {
-    // Print the size for debugging
-    //print("Resizing window to \(size)")
-    
-    if let window = NSApplication.shared.windows.first {
-        window.setContentSize(size)
-        // Optionally, you can also center the window
-        //window.center()
-        
-        window.disableCursorRects()
-        window.styleMask.remove(.resizable)
-        
+            .environmentObject(GlobalVariables())
+            .frame(width: 740, height: 520)
     }
 }
