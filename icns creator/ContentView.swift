@@ -538,8 +538,9 @@ private struct IconArtworkTile: View {
     let showGrid: Bool
 
     var body: some View {
-        let rawArtworkSize = g.enablePadding ? canvasSize * (824.0 / 1024.0) : canvasSize
-        let artworkSize = floor(rawArtworkSize / 2.0) * 2.0
+        let artworkSize = g.enablePadding
+            ? GlobalVariables.applePaddedArtworkSize(for: canvasSize)
+            : floor(canvasSize / 2.0) * 2.0
         let cornerRadius = g.enableRoundedCorners ? artworkSize * 0.225 : 0
         let iconShape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let scaledBox = artworkSize * CGFloat(g.imageScale)
@@ -611,7 +612,7 @@ private struct IconArtworkTile: View {
 enum SystemDockIconCache {
     static let leftIcons: [NSImage] = loadIcons(from: [
         ["/System/Library/CoreServices/Finder.app"],
-        ["/Applications/Safari.app", "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"],
+        ["/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app", "/Applications/Safari.app"],
         ["/System/Applications/Messages.app"]
     ])
 
@@ -624,7 +625,8 @@ enum SystemDockIconCache {
     private static func loadIcons(from candidateGroups: [[String]]) -> [NSImage] {
         candidateGroups.compactMap { paths in
             for path in paths where FileManager.default.fileExists(atPath: path) {
-                let icon = NSWorkspace.shared.icon(forFile: path)
+                let resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+                let icon = NSWorkspace.shared.icon(forFile: resolvedPath)
                 let copy = (icon.copy() as? NSImage) ?? icon
                 copy.size = NSSize(width: 256, height: 256)
                 return copy
@@ -1169,8 +1171,9 @@ private struct AppleIconGridOverlay: View {
                 lineWidth: 1
             )
 
-            // 824px Apple squircle safe zone
-            let inset = canvasSize.width * ((1024.0 - 824.0) / 2.0 / 1024.0)
+            // Calibrated Apple squircle safe zone
+            let safeSide = GlobalVariables.applePaddedArtworkSize(for: canvasSize.width)
+            let inset = (canvasSize.width - safeSide) / 2.0
             let safeRect = rect.insetBy(dx: inset, dy: inset)
             let safeRadius = safeRect.width * 0.225
             context.stroke(
@@ -2982,21 +2985,9 @@ enum IconGenerator {
         cgContext.interpolationQuality = .high
         cgContext.clear(CGRect(x: 0, y: 0, width: size, height: size))
 
-        let scaledSize: Int
-        if config.enablePadding {
-            switch size {
-            case 1024: scaledSize = 824
-            case 512: scaledSize = 412
-            case 256: scaledSize = 206
-            case 128: scaledSize = 103
-            case 64: scaledSize = 52
-            case 32: scaledSize = 28
-            case 16: scaledSize = 14
-            default: scaledSize = Int(round(Double(size) * (824.0 / 1024.0)))
-            }
-        } else {
-            scaledSize = size
-        }
+        let scaledSize = config.enablePadding
+            ? GlobalVariables.applePaddedArtworkSize(for: size)
+            : size
 
         let xOffset = CGFloat(size - scaledSize) / 2.0
         let yOffset = CGFloat(size - scaledSize) / 2.0

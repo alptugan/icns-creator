@@ -545,6 +545,40 @@ final class GlobalVariables: ObservableObject {
         imageScale = Self.clampedImageScale(imageScale + delta)
     }
 
+    nonisolated static func applePaddedArtworkSize(for canvasSize: Int) -> Int {
+        switch canvasSize {
+        case 1024: return 824
+        case 512: return 412
+        case 256: return 206
+        case 128: return 104
+        case 64: return 52
+        case 48: return 40
+        case 32: return 26
+        case 16: return 14
+        default:
+            return Int(round(applePaddedArtworkSize(for: CGFloat(canvasSize))))
+        }
+    }
+
+    nonisolated static func applePaddedArtworkSize(for canvasSize: CGFloat) -> CGFloat {
+        let ratio: CGFloat
+        if canvasSize <= 16 {
+            ratio = 14.0 / 16.0
+        } else if canvasSize <= 32 {
+            ratio = 26.0 / 32.0
+        } else if canvasSize <= 48 {
+            ratio = 40.0 / 48.0
+        } else if canvasSize <= 128 {
+            ratio = 52.0 / 64.0
+        } else if canvasSize < 256 {
+            let t = (canvasSize - 128.0) / 128.0
+            ratio = (104.0 / 128.0) * (1.0 - t) + (824.0 / 1024.0) * t
+        } else {
+            ratio = 824.0 / 1024.0
+        }
+        return min(canvasSize, max(2, round((canvasSize * ratio) / 2.0) * 2.0))
+    }
+
     var activeReferenceIconSize: CGFloat {
         showDockPreview ? systemAppIconSize : systemDesktopIconSize
     }
