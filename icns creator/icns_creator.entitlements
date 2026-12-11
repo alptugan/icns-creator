@@ -4,5 +4,22 @@
 <dict>
 	<key>com.apple.security.network.client</key>
 	<true/>
+	<key>com.apple.security.temporary-exception.shared-preference.read-only</key>
+	<array>
+		<string>com.apple.dock</string>
+		<string>com.apple.finder</string>
+	</array>
+	<key>com.apple.security.temporary-exception.files.home-relative-path.read-only</key>
+	<array>
+		<string>/Library/Application Support/com.apple.mobileAssetDesktop/</string>
+		<string>/Library/Application Support/Dock/</string>
+		<string>/Library/Desktop Pictures/</string>
+		<string>/Library/Containers/com.apple.wallpaper.agent/Data/Library/Caches/</string>
+	</array>
+	<key>com.apple.security.temporary-exception.files.absolute-path.read-only</key>
+	<array>
+		<string>/Library/Desktop Pictures/</string>
+		<string>/System/Library/Desktop Pictures/</string>
+	</array>
 </dict>
 </plist>

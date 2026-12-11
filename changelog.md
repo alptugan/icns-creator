@@ -4,11 +4,18 @@ All notable changes to **icns creator** are documented in this file.
 
 ---
 
-## [[4.0.2]](https://github.com/alptugan/icns-creator/releases) — 2026-12-11
+## [[4.1.3]](https://github.com/alptugan/icns-creator/releases/tag/v4.1.3) — 2026-12-11
 
+- **Transparent Icon Export Fix:** Fixed an issue where exporting with **Background Fill** set to **Transparent** (or semi-transparent) while **Subtle Shadow** was enabled painted a solid black background behind the icon; shadows now cast cleanly from the icon's actual alpha silhouette while preserving full transparency.
+- **Desktop Wallpaper & Dock Preview:** Added a live **Wallpaper** canvas backdrop (async downsampled from your active desktop wallpaper with gradient fallback), an interactive **Dock Preview** mode (`⌥⌘D`) showing your icon inside a Liquid Glass macOS Dock alongside native system apps, and a one-click `1×` button on the preview bar scaling to your Mac's actual Finder Desktop icon size (`com.apple.finder`, or live Dock size in Dock mode) paired with the slider/numeric/stepper popover.
+- **Image Scale Control:** Added live image scaling (`0.25×`–`2.00×`, default `1.00×`) in the Inspector Appearance section with a smooth slider, exact numeric input, `0.05×` stepper, and one-click reset, mirrored accurately across canvas preview, Image Eyedropper, and exported icons.
+- **Native Save Panel & Overwrite Confirmation:** Replaced the custom export dialog with macOS's native `NSSavePanel` (`Save As:` + `Tags:`), defaulting to `icon-<imported-name>` with built-in overwrite confirmation—saving single-resolution `.icns` files directly and organizing multi-file exports (`.iconset` + `.icns` or multiple sizes) into a named folder under App Sandbox.
+- **Preferences Window:** Added **Preferences…** (`⌘,`) under the **icns creator** menu with toggles for **Remember User Settings**, **Reveal in Finder After Export** (selecting all generated icon files in Finder), and **Automatically Check for Updates**, alongside a one-click **Reset** for default workspace settings.
 - **Redesigned About Window:** Built a native 2026 Liquid Glass About panel displaying dynamic app version/build, release/build date, CPU architecture (`Apple Silicon` / `Intel`), macOS version, live GitHub update status, offline MIT License sheet, quick links, and one-click diagnostics copy.
 - **Persistent Settings:** Automatically saves appearance toggles, background fill & custom swatches, export mode, `.icns` resolution selections, canvas backdrop, icon grid/inspector visibility, and last export destination across app launches, with **Reset Settings to Defaults** in the app menu.
 - **Inspector & Toolbar Polish:** Replaced the lazy-mounted inspector transition with a smooth keep-alive sliding column (fixing the opening animation jump), centered the `.iconset | .icns` toolbar switcher cleanly with the right pane without overlapping the app title, and suppressed unintended automatic button focus rings.
+- **Clean Empty State & Consistent Titlebar:** Hides and disables the trailing Inspector, Inspector toolbar toggle, and `.iconset | .icns` mode switcher when no image is loaded, while keeping a consistent titlebar appearance and full-width bottom separator line across empty, open, and collapsed states.
+- **Halo-Free Icon Rendering:** Eliminated subtle white or background-color edge fringes around opaque imported icons in both live canvas previews and exported PNG/`.icns` assets.
 
 ---
 

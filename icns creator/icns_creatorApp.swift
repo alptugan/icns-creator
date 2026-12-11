@@ -16,6 +16,7 @@
 import SwiftUI
 import AppKit
 import Darwin
+import ImageIO
 import UniformTypeIdentifiers
 
 // MARK: - Supporting Models
@@ -39,6 +40,7 @@ enum CanvasBackdrop: String, CaseIterable, Identifiable {
     case light
     case dark
     case checkerboard
+    case wallpaper
 
     var id: String { rawValue }
 
@@ -48,6 +50,7 @@ enum CanvasBackdrop: String, CaseIterable, Identifiable {
         case .light: return "Light"
         case .dark: return "Dark"
         case .checkerboard: return "Grid"
+        case .wallpaper: return "Wallpaper"
         }
     }
 
@@ -57,6 +60,7 @@ enum CanvasBackdrop: String, CaseIterable, Identifiable {
         case .light: return "sun.max"
         case .dark: return "moon"
         case .checkerboard: return "checkerboard.rectangle"
+        case .wallpaper: return "photo"
         }
     }
 }
@@ -90,7 +94,28 @@ struct ExportToast: Equatable {
     let title: String
     let subtitle: String
     let outputURL: URL?
+    let revealURLs: [URL]
     let isError: Bool
+
+    init(
+        title: String,
+        subtitle: String,
+        outputURL: URL?,
+        revealURLs: [URL]? = nil,
+        isError: Bool
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.outputURL = outputURL
+        if let revealURLs {
+            self.revealURLs = revealURLs
+        } else if let outputURL {
+            self.revealURLs = [outputURL]
+        } else {
+            self.revealURLs = []
+        }
+        self.isError = isError
+    }
 }
 
 struct PersistedRGBA: Codable, Equatable, Sendable {
@@ -139,8 +164,11 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
     var selectedResolutions: [Int] = IconResolution.allCases.map(\.rawValue)
     var canvasBackdropRawValue: String = CanvasBackdrop.auto.rawValue
     var showIconGrid: Bool = false
+    var showDockPreview: Bool = false
     var showInspector: Bool = true
     var destinationPath: String = ""
+    var imageScale: Double = 1.0
+    var previewScale: Double? = nil
 
     static let defaultSwatches: [PersistedRGBA] = [
         PersistedRGBA(red: 0.99, green: 0.93, blue: 0.80, alpha: 1.0),
@@ -164,8 +192,11 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         selectedResolutions: [Int] = IconResolution.allCases.map(\.rawValue),
         canvasBackdropRawValue: String = CanvasBackdrop.auto.rawValue,
         showIconGrid: Bool = false,
+        showDockPreview: Bool = false,
         showInspector: Bool = true,
-        destinationPath: String = ""
+        destinationPath: String = "",
+        imageScale: Double = 1.0,
+        previewScale: Double? = nil
     ) {
         self.enableRoundedCorners = enableRoundedCorners
         self.enableIconShadow = enableIconShadow
@@ -177,8 +208,11 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         self.selectedResolutions = selectedResolutions
         self.canvasBackdropRawValue = canvasBackdropRawValue
         self.showIconGrid = showIconGrid
+        self.showDockPreview = showDockPreview
         self.showInspector = showInspector
         self.destinationPath = destinationPath
+        self.imageScale = imageScale
+        self.previewScale = previewScale
     }
 
     init(from decoder: Decoder) throws {
@@ -194,8 +228,16 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         selectedResolutions = try container.decodeIfPresent([Int].self, forKey: .selectedResolutions) ?? d.selectedResolutions
         canvasBackdropRawValue = try container.decodeIfPresent(String.self, forKey: .canvasBackdropRawValue) ?? d.canvasBackdropRawValue
         showIconGrid = try container.decodeIfPresent(Bool.self, forKey: .showIconGrid) ?? d.showIconGrid
+        showDockPreview = try container.decodeIfPresent(Bool.self, forKey: .showDockPreview) ?? d.showDockPreview
         showInspector = try container.decodeIfPresent(Bool.self, forKey: .showInspector) ?? d.showInspector
         destinationPath = try container.decodeIfPresent(String.self, forKey: .destinationPath) ?? d.destinationPath
+        let decodedScale = try container.decodeIfPresent(Double.self, forKey: .imageScale) ?? d.imageScale
+        imageScale = GlobalVariables.clampedImageScale(decodedScale)
+        if let decodedPreview = try container.decodeIfPresent(Double.self, forKey: .previewScale) {
+            previewScale = GlobalVariables.clampedPreviewScale(decodedPreview, maxScale: 20.0)
+        } else {
+            previewScale = nil
+        }
     }
 }
 
@@ -220,9 +262,33 @@ final class GlobalVariables: ObservableObject {
     @Published var selectedImage: NSImage? = nil
 
     // Options
+    nonisolated static let minImageScale: Double = 0.25
+    nonisolated static let maxImageScale: Double = 2.00
+    nonisolated static let defaultImageScale: Double = 1.00
+    nonisolated static let imageScaleStep: Double = 0.05
+
+    nonisolated static let minPreviewScale: Double = 0.50
+    nonisolated static let maxPreviewScale: Double = 8.00
+    nonisolated static let previewScaleStep: Double = 0.25
+    nonisolated static let fallbackSystemIconSize: CGFloat = 64.0
+    nonisolated static let fallbackDesktopIconSize: CGFloat = 64.0
+    nonisolated static let fallbackDockIconSize: CGFloat = 48.0
+
     @Published var enableRoundedCorners: Bool = true { didSet { if !isRestoringSettings { saveSettingsNow() } } }
     @Published var enableIconShadow: Bool = true { didSet { if !isRestoringSettings { saveSettingsNow() } } }
     @Published var enablePadding: Bool = true { didSet { if !isRestoringSettings { saveSettingsNow() } } }
+    @Published var imageScale: Double = GlobalVariables.defaultImageScale {
+        didSet {
+            let clamped = Self.clampedImageScale(imageScale)
+            if abs(clamped - imageScale) > 0.0001 {
+                imageScale = clamped
+                return
+            }
+            if !isRestoringSettings {
+                scheduleDebouncedSave()
+            }
+        }
+    }
 
     // Color Selection
     @Published var selectedBackgroundColor: NSColor = NSColor(white: 1.0, alpha: 1.0) {
@@ -247,17 +313,66 @@ final class GlobalVariables: ObservableObject {
 
     // Modern UI State
     @Published var exportMode: IconExportMode = .iconset { didSet { if !isRestoringSettings { saveSettingsNow() } } }
-    @Published var canvasBackdrop: CanvasBackdrop = .auto { didSet { if !isRestoringSettings { saveSettingsNow() } } }
+    @Published var canvasBackdrop: CanvasBackdrop = .auto {
+        didSet {
+            if canvasBackdrop == .wallpaper {
+                refreshDesktopWallpaper()
+            }
+            if !isRestoringSettings {
+                saveSettingsNow()
+            }
+        }
+    }
     @Published var showIconGrid: Bool = false { didSet { if !isRestoringSettings { saveSettingsNow() } } }
+    @Published var showDockPreview: Bool = false { didSet { if !isRestoringSettings { saveSettingsNow() } } }
     @Published var showInspector: Bool = true { didSet { if !isRestoringSettings { scheduleDebouncedSave() } } }
+    @Published var previewScale: Double? = nil {
+        didSet {
+            if let value = previewScale {
+                let clamped = Self.clampedPreviewScale(value, maxScale: max(Self.maxPreviewScale, 20.0))
+                if abs(clamped - value) > 0.0001 {
+                    previewScale = clamped
+                    return
+                }
+            }
+            if !isRestoringSettings {
+                scheduleDebouncedSave()
+            }
+        }
+    }
+    @Published private(set) var systemAppIconSize: CGFloat = GlobalVariables.fallbackDockIconSize
+    @Published private(set) var systemAppIconSizeFromDock: Bool = false
+    @Published private(set) var systemDesktopIconSize: CGFloat = GlobalVariables.fallbackDesktopIconSize
+    @Published private(set) var systemDesktopIconSizeFromFinder: Bool = false
+    @Published private(set) var desktopWallpaperImage: NSImage? = nil
     @Published var isSamplingImageColor: Bool = false
     @Published var colorSampleCompletedCount: Int = 0
     @Published var isExporting: Bool = false
     @Published var exportToast: ExportToast? = nil
     @Published var imagePixelSize: CGSize? = nil
+    @Published var selectedImageHasTransparency: Bool = false
+    @Published var rememberUserSettings: Bool {
+        didSet {
+            defaults.set(rememberUserSettings, forKey: PersistenceKeys.rememberUserSettings)
+            if rememberUserSettings {
+                saveSettingsNow()
+            } else {
+                pendingSaveTask?.cancel()
+                pendingSaveTask = nil
+                defaults.removeObject(forKey: PersistenceKeys.savedSettings)
+            }
+        }
+    }
+    @Published var revealInFinderAfterExport: Bool {
+        didSet {
+            defaults.set(revealInFinderAfterExport, forKey: PersistenceKeys.revealInFinderAfterExport)
+        }
+    }
 
     private enum PersistenceKeys {
         static let savedSettings = "icnsCreator.savedSettings.v1"
+        static let rememberUserSettings = "icnsCreator.rememberUserSettings"
+        static let revealInFinderAfterExport = "icnsCreator.revealInFinderAfterExport"
     }
 
     private let defaults: UserDefaults
@@ -265,10 +380,28 @@ final class GlobalVariables: ObservableObject {
     private var pendingSaveTask: Task<Void, Never>?
     private var imageBitmapRep: NSBitmapImageRep?
     private var toastDismissTask: Task<Void, Never>?
+    private var loadedWallpaperKey: String? = nil
+    private var wallpaperLoadTask: Task<Void, Never>?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        loadSavedSettings()
+        if defaults.object(forKey: PersistenceKeys.rememberUserSettings) == nil {
+            self.rememberUserSettings = true
+        } else {
+            self.rememberUserSettings = defaults.bool(forKey: PersistenceKeys.rememberUserSettings)
+        }
+        if defaults.object(forKey: PersistenceKeys.revealInFinderAfterExport) == nil {
+            self.revealInFinderAfterExport = true
+        } else {
+            self.revealInFinderAfterExport = defaults.bool(forKey: PersistenceKeys.revealInFinderAfterExport)
+        }
+        refreshSystemAppIconSize()
+        if self.rememberUserSettings {
+            loadSavedSettings()
+        }
+        if canvasBackdrop == .wallpaper {
+            refreshDesktopWallpaper()
+        }
     }
 
     var selectedResolutions: [Int] {
@@ -289,6 +422,54 @@ final class GlobalVariables: ObservableObject {
         selectedImage != nil && showInspector
     }
 
+    var defaultExportFileName: String {
+        Self.defaultExportFileName(for: selectedImageName)
+    }
+
+    static func defaultExportFileName(for importedName: String) -> String {
+        let trimmed = importedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "icon" }
+        if trimmed.lowercased().hasPrefix("icon-") {
+            return trimmed
+        }
+        return "icon-\(trimmed)"
+    }
+
+    static func sanitizedExportFileName(_ rawInput: String, fallback: String) -> String {
+        let safeFallback = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedFallback = safeFallback.isEmpty ? "icon" : safeFallback
+
+        var cleaned = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        cleaned = cleaned
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .unicodeScalars
+            .filter { $0.value >= 32 && $0.value != 127 }
+            .map(String.init)
+            .joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        while true {
+            let lower = cleaned.lowercased()
+            if lower.hasSuffix(".iconset") {
+                cleaned = String(cleaned.dropLast(".iconset".count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if lower.hasSuffix(".icns") {
+                cleaned = String(cleaned.dropLast(".icns".count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                break
+            }
+        }
+
+        while cleaned.hasPrefix(".") {
+            cleaned.removeFirst()
+        }
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return cleaned.isEmpty ? resolvedFallback : cleaned
+    }
+
     func loadImage(from url: URL) {
         guard let image = NSImage(contentsOf: url) else {
             showToast(
@@ -303,7 +484,9 @@ final class GlobalVariables: ObservableObject {
         }
 
         let pixelSize = Self.resolvePixelSize(for: image)
-        self.imageBitmapRep = Self.makeBitmapRep(for: image)
+        let bitmapRep = Self.makeBitmapRep(for: image)
+        self.imageBitmapRep = bitmapRep
+        self.selectedImageHasTransparency = Self.detectTransparency(in: bitmapRep)
         self.selectedImage = image
         self.imagePath = url.path
         self.selectedImageName = url.deletingPathExtension().lastPathComponent
@@ -317,8 +500,206 @@ final class GlobalVariables: ObservableObject {
         imagePath = nil
         selectedImageName = ""
         imagePixelSize = nil
+        selectedImageHasTransparency = false
         imageBitmapRep = nil
         isSamplingImageColor = false
+    }
+
+    nonisolated static func clampedImageScale(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultImageScale }
+        let clamped = min(max(value, minImageScale), maxImageScale)
+        return (clamped * 100.0).rounded() / 100.0
+    }
+
+    nonisolated static func parseImageScale(_ raw: String) -> Double? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+
+        let isPercentage = cleaned.hasSuffix("%")
+        if isPercentage {
+            cleaned.removeLast()
+        }
+
+        cleaned = cleaned
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "×", with: "")
+            .replacingOccurrences(of: "x", with: "")
+            .replacingOccurrences(of: "X", with: "")
+            .replacingOccurrences(of: ",", with: ".")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard let parsed = Double(cleaned), parsed.isFinite else { return nil }
+        let value = isPercentage ? (parsed / 100.0) : parsed
+        return clampedImageScale(value)
+    }
+
+    nonisolated static func formattedImageScale(_ value: Double) -> String {
+        String(format: "%.2f", clampedImageScale(value))
+    }
+
+    func resetImageScale() {
+        imageScale = Self.defaultImageScale
+    }
+
+    func stepImageScale(by delta: Double) {
+        imageScale = Self.clampedImageScale(imageScale + delta)
+    }
+
+    var activeReferenceIconSize: CGFloat {
+        showDockPreview ? systemAppIconSize : systemDesktopIconSize
+    }
+
+    var activeReferenceLabel: String {
+        if showDockPreview {
+            return systemAppIconSizeFromDock ? "Dock size" : "Standard Dock"
+        }
+        return systemDesktopIconSizeFromFinder ? "Desktop size" : "Standard Desktop"
+    }
+
+    nonisolated static func readSystemDockIconSize(fallback: CGFloat = fallbackDockIconSize) -> (size: CGFloat, isFromDock: Bool) {
+        if let raw = CFPreferencesCopyAppValue("tilesize" as CFString, "com.apple.dock" as CFString) as? NSNumber {
+            let value = CGFloat(raw.doubleValue.rounded())
+            if value >= 16.0 && value <= 128.0 {
+                return (value, true)
+            }
+        }
+        return (fallback, false)
+    }
+
+    nonisolated static func readSystemDesktopIconSize(fallback: CGFloat = fallbackDesktopIconSize) -> (size: CGFloat, isFromFinder: Bool) {
+        if let settings = CFPreferencesCopyAppValue("DesktopViewSettings" as CFString, "com.apple.finder" as CFString) as? [String: Any],
+           let iconView = settings["IconViewSettings"] as? [String: Any],
+           let raw = iconView["iconSize"] as? NSNumber {
+            let value = CGFloat(raw.doubleValue.rounded())
+            if value >= 16.0 && value <= 128.0 {
+                return (value, true)
+            }
+        }
+        return (fallback, false)
+    }
+
+    nonisolated static func resolveWallpaperFileURL(for screen: NSScreen? = nil) -> URL? {
+        guard let targetScreen = screen ?? NSScreen.main ?? NSScreen.screens.first,
+              let rawURL = NSWorkspace.shared.desktopImageURL(for: targetScreen) else {
+            return nil
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: rawURL.path, isDirectory: &isDir) else {
+            return nil
+        }
+        if isDir.boolValue {
+            let supported: Set<String> = ["heic", "jpg", "jpeg", "png", "tiff", "tif", "webp"]
+            let files = (try? FileManager.default.contentsOfDirectory(at: rawURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+            return files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).first {
+                supported.contains($0.pathExtension.lowercased())
+            }
+        }
+        return rawURL
+    }
+
+    nonisolated static func loadDesktopWallpaperCGImage(from url: URL, maxPixelSize: Int = 1600) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceCreateThumbnailWithTransform: true
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    nonisolated static func loadDesktopWallpaperThumbnail(from url: URL, maxPixelSize: Int = 1600) -> NSImage? {
+        guard let cgImage = loadDesktopWallpaperCGImage(from: url, maxPixelSize: maxPixelSize) else {
+            return nil
+        }
+        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+    }
+
+    nonisolated static func clampedPreviewScale(_ value: Double, maxScale: Double = maxPreviewScale) -> Double {
+        guard value.isFinite else { return 1.0 }
+        let upper = max(maxPreviewScale, maxScale)
+        let clamped = min(max(value, minPreviewScale), upper)
+        return (clamped * 100.0).rounded() / 100.0
+    }
+
+    nonisolated static func parsePreviewScale(_ raw: String, maxScale: Double = maxPreviewScale) -> Double? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+
+        let isPercentage = cleaned.hasSuffix("%")
+        if isPercentage {
+            cleaned.removeLast()
+        }
+
+        cleaned = cleaned
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "×", with: "")
+            .replacingOccurrences(of: "x", with: "")
+            .replacingOccurrences(of: "X", with: "")
+            .replacingOccurrences(of: ",", with: ".")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard let parsed = Double(cleaned), parsed.isFinite else { return nil }
+        let value = isPercentage ? (parsed / 100.0) : parsed
+        return clampedPreviewScale(value, maxScale: maxScale)
+    }
+
+    nonisolated static func formattedPreviewScale(_ value: Double) -> String {
+        String(format: "%.2f", value)
+    }
+
+    func refreshSystemAppIconSize() {
+        let dock = Self.readSystemDockIconSize()
+        systemAppIconSize = dock.size
+        systemAppIconSizeFromDock = dock.isFromDock
+
+        let desktop = Self.readSystemDesktopIconSize()
+        systemDesktopIconSize = desktop.size
+        systemDesktopIconSizeFromFinder = desktop.isFromFinder
+
+        if canvasBackdrop == .wallpaper {
+            refreshDesktopWallpaper()
+        }
+    }
+
+    func refreshDesktopWallpaper(force: Bool = false) {
+        guard let url = Self.resolveWallpaperFileURL() else {
+            loadedWallpaperKey = nil
+            desktopWallpaperImage = nil
+            return
+        }
+
+        let modTimestamp: TimeInterval
+        if let values = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
+           let date = values.contentModificationDate {
+            modTimestamp = date.timeIntervalSinceReferenceDate
+        } else {
+            modTimestamp = 0
+        }
+        let cacheKey = "\(url.path)|\(modTimestamp)"
+        if !force, cacheKey == loadedWallpaperKey, desktopWallpaperImage != nil {
+            return
+        }
+
+        wallpaperLoadTask?.cancel()
+        wallpaperLoadTask = Task { [weak self] in
+            let cgImage = await Task.detached(priority: .userInitiated) {
+                Self.loadDesktopWallpaperCGImage(from: url, maxPixelSize: 1600)
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.loadedWallpaperKey = cacheKey
+            self.desktopWallpaperImage = cgImage.map {
+                NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height))
+            }
+        }
+    }
+
+    func resetPreviewScale() {
+        previewScale = nil
+    }
+
+    func stepPreviewScale(by delta: Double, fitScale: Double, maxScale: Double) {
+        let current = previewScale ?? fitScale
+        previewScale = Self.clampedPreviewScale(current + delta, maxScale: maxScale)
     }
 
     func sampleImageColor(at localPoint: CGPoint, in boxSize: CGFloat) -> NSColor? {
@@ -331,12 +712,16 @@ final class GlobalVariables: ObservableObject {
 
         let imgW = CGFloat(bitmapRep.pixelsWide)
         let imgH = CGFloat(bitmapRep.pixelsHigh)
-        let scale = max(boxSize / imgW, boxSize / imgH)
-        let originX = (boxSize - imgW * scale) / 2.0
-        let originY = (boxSize - imgH * scale) / 2.0
+        let effectiveScale = max(boxSize / imgW, boxSize / imgH) * CGFloat(imageScale)
+        guard effectiveScale > 0 else { return nil }
+        let originX = (boxSize - imgW * effectiveScale) / 2.0
+        let originY = (boxSize - imgH * effectiveScale) / 2.0
 
-        let px = min(max(Int(floor((localPoint.x - originX) / scale)), 0), bitmapRep.pixelsWide - 1)
-        let py = min(max(Int(floor((localPoint.y - originY) / scale)), 0), bitmapRep.pixelsHigh - 1)
+        let px = Int(floor((localPoint.x - originX) / effectiveScale))
+        let py = Int(floor((localPoint.y - originY) / effectiveScale))
+        guard px >= 0, px < bitmapRep.pixelsWide, py >= 0, py < bitmapRep.pixelsHigh else {
+            return nil
+        }
 
         guard let sampled = bitmapRep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB) else {
             return nil
@@ -391,12 +776,22 @@ final class GlobalVariables: ObservableObject {
         if enableRoundedCorners != d.enableRoundedCorners
             || enableIconShadow != d.enableIconShadow
             || enablePadding != d.enablePadding
+            || abs(imageScale - d.imageScale) > 0.005
             || exportMode.rawValue != d.exportModeRawValue
             || canvasBackdrop.rawValue != d.canvasBackdropRawValue
             || showIconGrid != d.showIconGrid
+            || showDockPreview != d.showDockPreview
             || showInspector != d.showInspector
             || destinationPath != d.destinationPath
             || Set(selectedResolutions) != Set(d.selectedResolutions) {
+            return true
+        }
+        switch (previewScale, d.previewScale) {
+        case (nil, nil):
+            break
+        case let (lhs?, rhs?):
+            if abs(lhs - rhs) > 0.005 { return true }
+        default:
             return true
         }
         if !PersistedRGBA(color: selectedBackgroundColor).matches(d.backgroundColor) {
@@ -413,7 +808,7 @@ final class GlobalVariables: ObservableObject {
     }
 
     func saveSettingsNow() {
-        guard !isRestoringSettings else { return }
+        guard !isRestoringSettings, rememberUserSettings else { return }
         pendingSaveTask?.cancel()
         pendingSaveTask = nil
 
@@ -442,7 +837,7 @@ final class GlobalVariables: ObservableObject {
     }
 
     private func scheduleDebouncedSave() {
-        guard !isRestoringSettings else { return }
+        guard !isRestoringSettings, rememberUserSettings else { return }
         pendingSaveTask?.cancel()
         pendingSaveTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 150_000_000)
@@ -465,14 +860,21 @@ final class GlobalVariables: ObservableObject {
         enableRoundedCorners = settings.enableRoundedCorners
         enableIconShadow = settings.enableIconShadow
         enablePadding = settings.enablePadding
+        imageScale = Self.clampedImageScale(settings.imageScale)
         selectedBackgroundColor = settings.backgroundColor.nsColor
         colorOption = settings.colorOption
         savedSwatches = settings.savedSwatches.map(\.nsColor)
         exportMode = IconExportMode(rawValue: settings.exportModeRawValue) ?? .iconset
         canvasBackdrop = CanvasBackdrop(rawValue: settings.canvasBackdropRawValue) ?? .auto
         showIconGrid = settings.showIconGrid
+        showDockPreview = settings.showDockPreview
         showInspector = settings.showInspector
         destinationPath = settings.destinationPath
+        if let savedPreview = settings.previewScale {
+            previewScale = Self.clampedPreviewScale(savedPreview, maxScale: max(Self.maxPreviewScale, 20.0))
+        } else {
+            previewScale = nil
+        }
 
         let enabledSet = Set(settings.selectedResolutions)
         isToggled_16 = enabledSet.contains(IconResolution.r16.rawValue)
@@ -497,8 +899,11 @@ final class GlobalVariables: ObservableObject {
             selectedResolutions: selectedResolutions,
             canvasBackdropRawValue: canvasBackdrop.rawValue,
             showIconGrid: showIconGrid,
+            showDockPreview: showDockPreview,
             showInspector: showInspector,
-            destinationPath: destinationPath
+            destinationPath: destinationPath,
+            imageScale: imageScale,
+            previewScale: previewScale
         )
     }
 
@@ -570,36 +975,72 @@ final class GlobalVariables: ObservableObject {
         }
     }
 
+    func makeExportSavePanel() -> NSSavePanel {
+        let savePanel = NSSavePanel()
+        savePanel.title = "Export Icon"
+        savePanel.prompt = "Export"
+        savePanel.canCreateDirectories = true
+        savePanel.showsTagField = true
+        savePanel.isExtensionHidden = false
+        savePanel.allowsOtherFileTypes = false
+
+        let isSingleIcnsExport = (exportMode == .icns && selectedResolutions.count == 1)
+        if isSingleIcnsExport {
+            savePanel.allowedContentTypes = [.icns]
+            savePanel.nameFieldStringValue = "\(defaultExportFileName).icns"
+            savePanel.message = "Choose a file name and location for the generated .icns icon."
+        } else {
+            savePanel.allowedContentTypes = [.folder]
+            savePanel.nameFieldStringValue = defaultExportFileName
+            savePanel.message = exportMode == .iconset
+                ? "Choose a folder name and location to save the .iconset bundle and combined .icns file."
+                : "Choose a folder name and location to save the \(selectedResolutions.count) generated .icns files."
+        }
+
+        var isDir: ObjCBool = false
+        if !destinationPath.isEmpty,
+           FileManager.default.fileExists(atPath: destinationPath, isDirectory: &isDir),
+           isDir.boolValue {
+            savePanel.directoryURL = URL(fileURLWithPath: destinationPath)
+        } else {
+            savePanel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        }
+
+        return savePanel
+    }
+
     func presentExportPanel() {
         guard canExport, let imagePath = imagePath else { return }
 
-        let openPanel = NSOpenPanel()
-        openPanel.canChooseFiles = false
-        openPanel.canChooseDirectories = true
-        openPanel.canCreateDirectories = true
-        openPanel.allowsMultipleSelection = false
-        openPanel.title = "Choose Destination"
-        openPanel.message = exportMode == .iconset
-            ? "Select a folder to save the .iconset bundle and combined .icns file"
-            : "Select a folder to save the generated .icns files"
-        openPanel.prompt = "Export"
-        if !destinationPath.isEmpty {
-            openPanel.directoryURL = URL(fileURLWithPath: destinationPath)
-        } else {
-            openPanel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
-        }
+        let savePanel = makeExportSavePanel()
+        let isSingleIcnsExport = (exportMode == .icns && selectedResolutions.count == 1)
 
-        openPanel.begin { [weak self] response in
-            guard response == .OK, let selectedDirectory = openPanel.url else { return }
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .OK, let targetURL = savePanel.url else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                await self.performExport(to: selectedDirectory, sourcePath: imagePath)
+                await self.performExport(
+                    to: targetURL,
+                    sourcePath: imagePath,
+                    isSingleIcnsFile: isSingleIcnsExport
+                )
             }
+        }
+
+        if let mainWindow = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible && !($0 is AboutPanel) && !($0 is PreferencesPanel) }) {
+            savePanel.beginSheetModal(for: mainWindow, completionHandler: handleResponse)
+        } else {
+            savePanel.begin(completionHandler: handleResponse)
         }
     }
 
-    private func performExport(to destinationURL: URL, sourcePath: String) async {
-        destinationPath = destinationURL.path
+    func revealExportedFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
+    }
+
+    private func performExport(to targetURL: URL, sourcePath: String, isSingleIcnsFile: Bool) async {
+        destinationPath = targetURL.deletingLastPathComponent().path
         isExporting = true
         dismissToast()
 
@@ -607,10 +1048,30 @@ final class GlobalVariables: ObservableObject {
             ?? selectedBackgroundColor.usingColorSpace(.deviceRGB)
             ?? NSColor(white: 1.0, alpha: 1.0)
 
+        let baseName: String
+        let exportDestinationPath: String
+        let explicitOutputURL: URL?
+
+        if isSingleIcnsFile {
+            baseName = Self.sanitizedExportFileName(
+                targetURL.deletingPathExtension().lastPathComponent,
+                fallback: defaultExportFileName
+            )
+            exportDestinationPath = targetURL.deletingLastPathComponent().path
+            explicitOutputURL = targetURL
+        } else {
+            baseName = Self.sanitizedExportFileName(
+                targetURL.lastPathComponent,
+                fallback: defaultExportFileName
+            )
+            exportDestinationPath = targetURL.path
+            explicitOutputURL = nil
+        }
+
         let config = ExportConfiguration(
             imagePath: sourcePath,
-            imageName: selectedImageName.isEmpty ? "Icon" : selectedImageName,
-            destinationPath: destinationURL.path,
+            imageName: baseName,
+            destinationPath: exportDestinationPath,
             mode: exportMode,
             resolutions: selectedResolutions,
             enableRoundedCorners: enableRoundedCorners,
@@ -619,7 +1080,10 @@ final class GlobalVariables: ObservableObject {
             bgRed: rgbColor.redComponent,
             bgGreen: rgbColor.greenComponent,
             bgBlue: rgbColor.blueComponent,
-            bgAlpha: rgbColor.alphaComponent
+            bgAlpha: rgbColor.alphaComponent,
+            sourceHasTransparency: selectedImageHasTransparency,
+            imageScale: CGFloat(imageScale),
+            explicitOutputFileURL: explicitOutputURL
         )
 
         do {
@@ -633,20 +1097,26 @@ final class GlobalVariables: ObservableObject {
             case .iconset:
                 subtitle = "\(config.imageName).iconset & \(config.imageName).icns"
             case .icns:
-                let count = config.resolutions.count
-                subtitle = count == 1
-                    ? "\(config.imageName)_\(config.resolutions[0])x\(config.resolutions[0]).icns"
-                    : "\(count) .icns files saved to \(destinationURL.lastPathComponent)"
+                if isSingleIcnsFile {
+                    subtitle = targetURL.lastPathComponent
+                } else {
+                    subtitle = "\(config.resolutions.count) .icns files saved in \(targetURL.lastPathComponent)/"
+                }
             }
 
+            let urlsToReveal = result.generatedURLs.isEmpty ? [result.outputURL] : result.generatedURLs
             showToast(
                 ExportToast(
                     title: "Export Complete",
                     subtitle: subtitle,
                     outputURL: result.outputURL,
+                    revealURLs: urlsToReveal,
                     isError: false
                 )
             )
+            if revealInFinderAfterExport {
+                revealExportedFiles(urlsToReveal)
+            }
         } catch {
             isExporting = false
             showToast(
@@ -670,6 +1140,42 @@ final class GlobalVariables: ObservableObject {
         return nil
     }
 
+    private static func detectTransparency(in bitmapRep: NSBitmapImageRep?) -> Bool {
+        guard let bitmapRep else { return true }
+        guard bitmapRep.hasAlpha else { return false }
+
+        if let cgImage = bitmapRep.cgImage {
+            switch cgImage.alphaInfo {
+            case .none, .noneSkipFirst, .noneSkipLast:
+                return false
+            default:
+                break
+            }
+        }
+
+        guard !bitmapRep.isPlanar,
+              bitmapRep.bitsPerSample == 8,
+              bitmapRep.samplesPerPixel == 4,
+              let data = bitmapRep.bitmapData else {
+            return true
+        }
+
+        let width = bitmapRep.pixelsWide
+        let height = bitmapRep.pixelsHigh
+        let bytesPerRow = bitmapRep.bytesPerRow
+        let alphaOffset = bitmapRep.bitmapFormat.contains(.alphaFirst) ? 0 : 3
+
+        for y in 0..<height {
+            let rowStart = y * bytesPerRow
+            for x in 0..<width {
+                if data[rowStart + x * 4 + alphaOffset] < 255 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private static func resolvePixelSize(for image: NSImage) -> CGSize {
         if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
             return CGSize(width: cgImage.width, height: cgImage.height)
@@ -690,6 +1196,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        globalVariables?.refreshSystemAppIconSize()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -731,6 +1241,16 @@ struct icns_creatorApp: App {
             }
 
             CommandGroup(replacing: .appSettings) {
+                Button("Preferences…") {
+                    PreferencesWindowController.shared.show(
+                        globalVariables: globalVariables,
+                        updateManager: updateManager
+                    )
+                }
+                .keyboardShortcut(",", modifiers: .command)
+
+                Divider()
+
                 Button("Reset Settings to Defaults") {
                     globalVariables.resetSettingsToDefaults()
                 }
@@ -757,6 +1277,14 @@ struct icns_creatorApp: App {
                     }
                 }
                 .keyboardShortcut("g", modifiers: .command)
+
+                Button(globalVariables.showDockPreview ? "Hide Dock Preview" : "Show Dock Preview") {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        globalVariables.showDockPreview.toggle()
+                    }
+                }
+                .keyboardShortcut("d", modifiers: [.command, .option])
+                .disabled(globalVariables.selectedImage == nil)
 
                 Button(globalVariables.isInspectorVisible ? "Hide Inspector" : "Show Inspector") {
                     globalVariables.showInspector.toggle()
@@ -989,7 +1517,7 @@ final class AboutWindowController {
         let fitHeight = hostingController.view.fittingSize.height
         panel.setContentSize(NSSize(width: 380, height: max(fitHeight, 440)))
 
-        if let mainWindow = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible && !($0 is AboutPanel) }) {
+        if let mainWindow = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible && !($0 is AboutPanel) && !($0 is PreferencesPanel) }) {
             let mainFrame = mainWindow.frame
             let panelSize = panel.frame.size
             let originX = mainFrame.midX - panelSize.width / 2
@@ -1011,6 +1539,88 @@ final class AboutWindowController {
     }
 
     private func clearFocus(_ targetPanel: AboutPanel) {
+        targetPanel.makeFirstResponder(nil)
+        DispatchQueue.main.async {
+            targetPanel.makeFirstResponder(nil)
+        }
+    }
+
+    func close() {
+        panel?.close()
+    }
+}
+
+// MARK: - Preferences Window
+
+final class PreferencesPanel: NSPanel {
+    override func cancelOperation(_ sender: Any?) {
+        close()
+    }
+}
+
+@MainActor
+final class PreferencesWindowController {
+    static let shared = PreferencesWindowController()
+    private var panel: PreferencesPanel?
+
+    func show(globalVariables: GlobalVariables, updateManager: UpdateManager) {
+        if let existing = panel {
+            NSApp.activate(ignoringOtherApps: true)
+            existing.makeKeyAndOrderFront(nil)
+            clearFocus(existing)
+            return
+        }
+
+        let rootView = PreferencesView()
+            .environmentObject(globalVariables)
+            .environmentObject(updateManager)
+        let hostingController = NSHostingController(rootView: rootView)
+
+        let panel = PreferencesPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 340),
+            styleMask: [.titled, .closable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        panel.title = "Preferences"
+        panel.titleVisibility = .visible
+        panel.titlebarAppearsTransparent = true
+        panel.isMovableByWindowBackground = true
+        panel.isReleasedWhenClosed = false
+        panel.isFloatingPanel = false
+        panel.hidesOnDeactivate = false
+        panel.autorecalculatesKeyViewLoop = false
+        panel.initialFirstResponder = nil
+        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        panel.standardWindowButton(.zoomButton)?.isHidden = true
+        panel.contentViewController = hostingController
+
+        hostingController.view.layoutSubtreeIfNeeded()
+        let fitHeight = hostingController.view.fittingSize.height
+        panel.setContentSize(NSSize(width: 420, height: max(fitHeight, 280)))
+
+        if let mainWindow = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible && !($0 is AboutPanel) && !($0 is PreferencesPanel) }) {
+            let mainFrame = mainWindow.frame
+            let panelSize = panel.frame.size
+            let originX = mainFrame.midX - panelSize.width / 2
+            let originY = mainFrame.midY - panelSize.height / 2
+            panel.setFrameOrigin(NSPoint(x: originX, y: originY))
+        } else {
+            panel.center()
+        }
+
+        self.panel = panel
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        clearFocus(panel)
+    }
+
+    func clearFocus() {
+        guard let panel else { return }
+        clearFocus(panel)
+    }
+
+    private func clearFocus(_ targetPanel: PreferencesPanel) {
         targetPanel.makeFirstResponder(nil)
         DispatchQueue.main.async {
             targetPanel.makeFirstResponder(nil)
