@@ -157,37 +157,6 @@ If you have any questions, suggestions, or feedback, please feel free to use Iss
 <br/>
 <p align="center"> ⁂ </p>
 
-## To do 
-- [x] ~~App release~~
-- [x] ~~Make it compatible with min Mac OS 11.0~~
-- [x] ~~Drag & drop design files onto the app window.~~
-- [x] ~~Release major v2.~~
-- [x] ~~Add feature to export icons with rounded-corners.~~ 
-- [x] ~~Add feature to export icons with padding depending on Apple design standards.~~
-- [x] ~~Add feature to export icons with shadow option.~~ 
-- [x] ~~Set original icon~~
-- [x] ~~Delete PNG file after creation of the individual .icns files~~
-- [x] ~~Ask for destination to save files...~~
-- [x] ~~Better UI to show switch toggle options~~
-- [x] ~~Release major v3~~
-- [x] ~~Improve documentation on compiling the project.~~
-- [x] ~~Check the latest release on a Intel-based Mac (Rosetta Architecture may help to fix issues for Intel chip).~~
-- [x] ~~Add preview for changed options~~
-- [x] ~~Destination path dialog~~
-- [x] ~~File name issue. When there is blank space in filename, the process fails. `code solid.svg` - failed. `code-solid.svg` - success.~~
-- [x] ~~‼️ Fill the background with a color or a pattern.~~
-- [ ] Quit app when clicked close button.
-- [ ] ‼️ Lights around the app icon. Angle (Tahoe).
-- [ ] ‼️ Set the size of the imported icon (Tahoe).
-- [x] ~~‼️ Display the icon grid similar to icon designer (Tahoe).~~
-- [ ] v4
-    - [ ] Drag & drop folders or apps to edit their icns props on the fly for better UX. 
-    - [ ] Set the icons using the app.
-    - [ ] Return to original icon option.
-    - [ ] Keep the original icon in the original app directory.
-    - [ ] Update YouTube video tutorial.
-- [ ] Optional: A workaround for testing, and permissions. Test the app on a fresh Mac.
-- [x] ~~Optional: Distribute image conversion process into different CPU threads. It is a possible fix to avoid locking main thread during the icns creation process.~~
-- [ ] Optional: Distrubute through Homebrew or any other package manager.
-- [ ] Optional: Apple Codesign issues! (Will exist forever because of Apple's buggy developer registration process) 
-- [ ] Optional: Set options for rounded corners: None, Rounded, Circular, Tahoe OS
+## Changelog
+
+See [changelog.md](./changelog.md) for the full version history.

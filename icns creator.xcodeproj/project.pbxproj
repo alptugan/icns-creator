@@ -290,6 +290,7 @@
 				ENABLE_FILE_ACCESS_MUSIC_FOLDER = readwrite;
 				ENABLE_FILE_ACCESS_PICTURE_FOLDER = readwrite;
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -300,13 +301,13 @@
 				INFOPLIST_KEY_NSDocumentsFolderUsageDescription = "Required to save generated icon files";
 				INFOPLIST_KEY_NSDownloadsFolderUsageDescription = "Required to save generated icon files";
 				INFOPLIST_KEY_NSFileProviderDomainUsageDescription = "Required to save generated icon files";
-				INFOPLIST_KEY_NSHumanReadableCopyright = 2025;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2023-2026 Alp Tuğan. MIT License.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 4.0;
+				MARKETING_VERSION = 4.1;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.alptugan.icns-creator";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -336,6 +337,7 @@
 				ENABLE_FILE_ACCESS_MUSIC_FOLDER = readwrite;
 				ENABLE_FILE_ACCESS_PICTURE_FOLDER = readwrite;
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -346,13 +348,13 @@
 				INFOPLIST_KEY_NSDocumentsFolderUsageDescription = "Required to save generated icon files";
 				INFOPLIST_KEY_NSDownloadsFolderUsageDescription = "Required to save generated icon files";
 				INFOPLIST_KEY_NSFileProviderDomainUsageDescription = "Required to save generated icon files";
-				INFOPLIST_KEY_NSHumanReadableCopyright = 2025;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2023-2026 Alp Tuğan. MIT License.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 4.0;
+				MARKETING_VERSION = 4.1;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.alptugan.icns-creator";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";

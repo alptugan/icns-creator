@@ -13,6 +13,8 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @EnvironmentObject var g: GlobalVariables
+    @EnvironmentObject var updateManager: UpdateManager
+    @State private var showUpdateSheet = false
 
     private var subtitleText: String {
         guard g.selectedImage != nil, let size = g.imagePixelSize else {
@@ -23,12 +25,33 @@ struct ContentView: View {
 
     var body: some View {
         IconCanvasView()
-            .adaptiveInspector(isPresented: $g.showInspector) {
+            .adaptiveInspector(isPresented: g.isInspectorVisible) {
                 InspectorPanelView()
             }
             .navigationTitle(g.selectedImage != nil ? g.selectedImageName : "icns creator")
             .navigationSubtitle(subtitleText)
-            .adaptiveToolbar(g: g)
+            .adaptiveToolbar(g: g, updateManager: updateManager)
+            .adaptiveFocusEffectDisabled()
+            .onAppear {
+                updateManager.scheduleLaunchCheckIfNeeded()
+                DispatchQueue.main.async {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                }
+            }
+            .onChange(of: updateManager.presentSheetCounter) { _ in
+                DispatchQueue.main.async {
+                    showUpdateSheet = true
+                }
+            }
+            .onChange(of: updateManager.dismissSheetCounter) { _ in
+                DispatchQueue.main.async {
+                    showUpdateSheet = false
+                }
+            }
+            .sheet(isPresented: $showUpdateSheet) {
+                UpdateSheetView(isPresented: $showUpdateSheet)
+                    .environmentObject(updateManager)
+            }
             .onExitCommand {
                 if g.isSamplingImageColor {
                     NSCursor.arrow.set()
@@ -40,24 +63,52 @@ struct ContentView: View {
     }
 }
 
+private struct AnimatableToolbarSpacerView: View, Animatable {
+    var width: CGFloat
+
+    var animatableData: CGFloat {
+        get { width }
+        set { width = newValue }
+    }
+
+    var body: some View {
+        Color.clear
+            .frame(width: max(0, width), height: 1)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 private extension View {
+    @MainActor
     @ViewBuilder
-    func adaptiveToolbar(g: GlobalVariables) -> some View {
+    func adaptiveToolbar(g: GlobalVariables, updateManager: UpdateManager) -> some View {
+        let principalShiftWidth: CGFloat = g.isInspectorVisible ? 96 : 0
         if #available(macOS 26.0, *) {
             self.toolbar {
                 ToolbarItem(placement: .principal) {
-                    Picker("Export Mode", selection: Binding(
-                        get: { g.exportMode },
-                        set: { g.exportMode = $0 }
-                    )) {
-                        ForEach(IconExportMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
+                    HStack(spacing: 0) {
+                        Picker("Export Mode", selection: Binding(
+                            get: { g.exportMode },
+                            set: { g.exportMode = $0 }
+                        )) {
+                            ForEach(IconExportMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
                         }
+                        .pickerStyle(.segmented)
+                        .frame(width: 164)
+                        .adaptiveFocusEffectDisabled()
+                        .padding(.horizontal, 4)
+                        .frame(height: 36)
+                        .adaptiveGlassCapsule()
+                        .help("Choose output format")
+
+                        AnimatableToolbarSpacerView(width: principalShiftWidth)
+                            .animation(.spring(response: 0.28, dampingFraction: 0.96), value: g.isInspectorVisible)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 176)
-                    .help("Choose output format")
                 }
+                .sharedBackgroundVisibility(.hidden)
 
                 ToolbarItem(placement: .automatic) {
                     HStack(spacing: 4) {
@@ -70,44 +121,59 @@ private extension View {
 
                         if g.selectedImage != nil {
                             Button {
-                                withAnimation(.snappy(duration: 0.2)) {
-                                    g.clearImage()
-                                }
+                                g.clearImage()
                             } label: {
                                 Label("Clear", systemImage: "xmark.circle")
                             }
                             .help("Remove Image")
                         }
+
+                        if let update = updateManager.availableUpdate {
+                            Button {
+                                updateManager.presentAvailableUpdateSheet()
+                            } label: {
+                                Label("v\(update.version)", systemImage: "arrow.down.circle.fill")
+                            }
+                            .tint(.accentColor)
+                            .help("Update v\(update.version) Available")
+                        }
                     }
                 }
 
-                ToolbarSpacer(.fixed)
+                if g.selectedImage != nil {
+                    ToolbarSpacer(.fixed)
 
-                ToolbarItem(placement: .automatic) {
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) {
+                    ToolbarItem(placement: .automatic) {
+                        Button {
                             g.showInspector.toggle()
+                        } label: {
+                            Label("Inspector", systemImage: "sidebar.trailing")
                         }
-                    } label: {
-                        Label("Inspector", systemImage: "sidebar.trailing")
+                        .disabled(g.selectedImage == nil)
+                        .help("Toggle Inspector (⌥⌘I)")
                     }
-                    .help("Toggle Inspector (⌥⌘I)")
                 }
             }
         } else {
             self.toolbar {
                 ToolbarItem(placement: .principal) {
-                    Picker("Export Mode", selection: Binding(
-                        get: { g.exportMode },
-                        set: { g.exportMode = $0 }
-                    )) {
-                        ForEach(IconExportMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
+                    HStack(spacing: 0) {
+                        Picker("Export Mode", selection: Binding(
+                            get: { g.exportMode },
+                            set: { g.exportMode = $0 }
+                        )) {
+                            ForEach(IconExportMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
                         }
+                        .pickerStyle(.segmented)
+                        .frame(width: 164)
+                        .adaptiveFocusEffectDisabled()
+                        .help("Choose output format")
+
+                        AnimatableToolbarSpacerView(width: principalShiftWidth)
+                            .animation(.spring(response: 0.28, dampingFraction: 0.96), value: g.isInspectorVisible)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 176)
-                    .help("Choose output format")
                 }
 
                 ToolbarItem(placement: .automatic) {
@@ -120,27 +186,34 @@ private extension View {
                 }
 
                 ToolbarItem(placement: .automatic) {
-                    if g.selectedImage != nil {
-                        Button {
-                            withAnimation(.snappy(duration: 0.2)) {
+                    HStack(spacing: 4) {
+                        if g.selectedImage != nil {
+                            Button {
                                 g.clearImage()
+                            } label: {
+                                Label("Clear", systemImage: "xmark.circle")
                             }
-                        } label: {
-                            Label("Clear", systemImage: "xmark.circle")
-                        }
-                        .help("Remove Image")
-                    }
-                }
+                            .help("Remove Image")
 
-                ToolbarItem(placement: .automatic) {
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            g.showInspector.toggle()
+                            Button {
+                                g.showInspector.toggle()
+                            } label: {
+                                Label("Inspector", systemImage: "sidebar.trailing")
+                            }
+                            .disabled(g.selectedImage == nil)
+                            .help("Toggle Inspector (⌥⌘I)")
                         }
-                    } label: {
-                        Label("Inspector", systemImage: "sidebar.trailing")
+
+                        if let update = updateManager.availableUpdate {
+                            Button {
+                                updateManager.presentAvailableUpdateSheet()
+                            } label: {
+                                Label("v\(update.version)", systemImage: "arrow.down.circle.fill")
+                            }
+                            .tint(.accentColor)
+                            .help("Update v\(update.version) Available")
+                        }
                     }
-                    .help("Toggle Inspector (⌥⌘I)")
                 }
             }
         }
@@ -981,7 +1054,14 @@ struct InspectorPanelView: View {
         }
         .onChange(of: g.colorSampleCompletedCount) { _ in
             DispatchQueue.main.async {
-                showColorPopover = true
+                if g.isInspectorVisible {
+                    showColorPopover = true
+                }
+            }
+        }
+        .onChange(of: g.isInspectorVisible) { visible in
+            if !visible {
+                showColorPopover = false
             }
         }
     }
@@ -1580,6 +1660,7 @@ private struct ColorSlidersPickerView: View {
                 Spacer()
                 TextField("#FFFFFF", text: $hexInput)
                     .textFieldStyle(.plain)
+                    .adaptiveFocusEffectDisabled(false)
                     .font(.caption.monospaced().weight(.medium))
                     .multilineTextAlignment(.trailing)
                     .frame(width: 76)
@@ -1783,7 +1864,7 @@ private struct InspectorSection<Content: View>: View {
 
 // MARK: - Liquid Glass Compatibility Modifiers
 
-private struct AdaptiveGlassContainer<Content: View>: View {
+struct AdaptiveGlassContainer<Content: View>: View {
     let spacing: CGFloat
     @ViewBuilder let content: Content
 
@@ -1810,6 +1891,47 @@ private struct AdaptiveGlassContainer<Content: View>: View {
 private enum HoverPhaseCompat {
     case active(CGPoint)
     case ended
+}
+
+private struct AnimatableInspectorPaneModifier: ViewModifier, Animatable {
+    var width: CGFloat
+    let fullWidth: CGFloat
+    let isPresented: Bool
+
+    var animatableData: CGFloat {
+        get { width }
+        set { width = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let clampedWidth = max(0, width)
+        let separatorOpacity = min(1, clampedWidth / 12)
+
+        Color.clear
+            .frame(width: clampedWidth)
+            .overlay(alignment: .leading) {
+                content
+                    .frame(width: fullWidth)
+                    .frame(maxHeight: .infinity)
+            }
+            .clipped()
+            .background(alignment: .leading) {
+                ZStack(alignment: .leading) {
+                    Rectangle()
+                        .fill(.regularMaterial)
+                        .opacity(clampedWidth > 0.5 ? 1 : 0)
+
+                    Rectangle()
+                        .fill(Color(nsColor: .separatorColor))
+                        .frame(width: 1)
+                        .opacity(separatorOpacity)
+                }
+                .frame(width: clampedWidth)
+                .ignoresSafeArea(edges: .top)
+            }
+            .allowsHitTesting(isPresented)
+            .accessibilityHidden(!isPresented)
+    }
 }
 
 extension View {
@@ -1886,25 +2008,33 @@ extension View {
     }
 
     @ViewBuilder
+    func adaptiveFocusEffectDisabled(_ disabled: Bool = true) -> some View {
+        if #available(macOS 14.0, *) {
+            self.focusEffectDisabled(disabled)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
     func adaptiveInspector<Content: View>(
-        isPresented: Binding<Bool>,
+        isPresented: Bool,
         @ViewBuilder content: @escaping () -> Content
     ) -> some View {
-        if #available(macOS 14.0, *) {
-            self.inspector(isPresented: isPresented) {
-                content()
-                    .inspectorColumnWidth(min: 256, ideal: 280, max: 320)
-            }
-        } else {
-            HStack(spacing: 0) {
-                self
-                if isPresented.wrappedValue {
-                    Divider()
-                    content()
-                        .frame(width: 280)
-                        .background(.regularMaterial)
-                }
-            }
+        let inspectorWidth: CGFloat = 280
+        HStack(spacing: 0) {
+            self
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            content()
+                .modifier(
+                    AnimatableInspectorPaneModifier(
+                        width: isPresented ? inspectorWidth : 0,
+                        fullWidth: inspectorWidth,
+                        isPresented: isPresented
+                    )
+                )
+                .animation(.spring(response: 0.28, dampingFraction: 0.96), value: isPresented)
         }
     }
 }
@@ -2192,12 +2322,685 @@ enum IconGenerator {
     }
 }
 
+// MARK: - Software Update Sheet
+
+struct UpdateSheetView: View {
+    @EnvironmentObject var updateManager: UpdateManager
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            switch updateManager.state {
+            case .checking:
+                HStack(spacing: 14) {
+                    appIconView
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Checking for Updates…")
+                            .font(.headline)
+                        Text("Contacting GitHub Releases for alptugan/icns-creator")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    ProgressView()
+                        .controlSize(.small)
+                }
+
+                HStack {
+                    Spacer()
+                    Button("Cancel") {
+                        isPresented = false
+                    }
+                    .keyboardShortcut(.cancelAction)
+                }
+
+            case .available(let release):
+                HStack(alignment: .top, spacing: 14) {
+                    appIconView
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("A New Version is Available")
+                            .font(.headline)
+
+                        Text("icns creator \(release.version) is available — you have \(updateManager.currentVersion).")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+
+                        if let meta = releaseMetadataLine(for: release) {
+                            Text(meta)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 1)
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("RELEASE NOTES")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    ScrollView {
+                        releaseNotesText(for: release)
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                            .padding(12)
+                    }
+                    .frame(maxHeight: 150)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5)
+                    )
+                }
+
+                Toggle("Automatically check for updates", isOn: $updateManager.automaticallyChecksForUpdates)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+
+                HStack(spacing: 8) {
+                    Button("Skip This Version") {
+                        updateManager.skipVersion(release.version)
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+
+                    Spacer()
+
+                    Button("Release Notes") {
+                        updateManager.openReleasePage(for: release)
+                    }
+                    .adaptiveGlassButton()
+
+                    Button("Later") {
+                        isPresented = false
+                    }
+                    .keyboardShortcut(.cancelAction)
+
+                    Button("Download Update") {
+                        updateManager.openDownload(for: release)
+                    }
+                    .adaptiveGlassProminentButton()
+                    .keyboardShortcut(.defaultAction)
+                }
+
+            case .upToDate(let current):
+                HStack(spacing: 14) {
+                    ZStack(alignment: .bottomTrailing) {
+                        appIconView
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(.green)
+                            .background(Circle().fill(Color(nsColor: .windowBackgroundColor)).padding(2))
+                            .offset(x: 3, y: 3)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("You’re Up to Date!")
+                            .font(.headline)
+                        Text("icns creator \(current) is the latest version available.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Toggle("Automatically check for updates", isOn: $updateManager.automaticallyChecksForUpdates)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+
+                HStack {
+                    Spacer()
+                    Button("OK") {
+                        isPresented = false
+                    }
+                    .adaptiveGlassProminentButton()
+                    .keyboardShortcut(.defaultAction)
+                }
+
+            case .error(let message):
+                HStack(alignment: .top, spacing: 14) {
+                    ZStack(alignment: .bottomTrailing) {
+                        appIconView
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(.orange)
+                            .background(Circle().fill(Color(nsColor: .windowBackgroundColor)).padding(2))
+                            .offset(x: 3, y: 3)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Unable to Check for Updates")
+                            .font(.headline)
+                        Text(message)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Button("Open GitHub Releases") {
+                        updateManager.openReleasesFallbackPage()
+                    }
+                    .adaptiveGlassButton()
+
+                    Spacer()
+
+                    Button("Close") {
+                        isPresented = false
+                    }
+                    .keyboardShortcut(.cancelAction)
+
+                    Button("Try Again") {
+                        updateManager.checkForUpdatesManually()
+                    }
+                    .adaptiveGlassProminentButton()
+                    .keyboardShortcut(.defaultAction)
+                }
+
+            case .idle:
+                HStack(spacing: 14) {
+                    appIconView
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Software Update")
+                            .font(.headline)
+                        Text("Current version: \(updateManager.currentVersion)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Check Now") {
+                        updateManager.checkForUpdatesManually()
+                    }
+                    .adaptiveGlassProminentButton()
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .adaptiveFocusEffectDisabled()
+    }
+
+    @ViewBuilder
+    private var appIconView: some View {
+        if let icon = NSApp.applicationIconImage {
+            Image(nsImage: icon)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 52, height: 52)
+        } else {
+            Image(systemName: "app.dashed")
+                .font(.system(size: 40))
+                .frame(width: 52, height: 52)
+        }
+    }
+
+    private func releaseMetadataLine(for release: AppReleaseInfo) -> String? {
+        var parts: [String] = []
+        if let date = release.publishedDate {
+            let formatter = DateFormatter()
+            formatter.dateStyle = .medium
+            formatter.timeStyle = .none
+            parts.append("Released \(formatter.string(from: date))")
+        }
+        if let size = release.formattedFileSize {
+            parts.append(size)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func releaseNotesText(for release: AppReleaseInfo) -> Text {
+        let raw = release.releaseNotes.isEmpty ? "No release notes provided." : release.releaseNotes
+        if let attributed = try? AttributedString(
+            markdown: raw,
+            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            return Text(attributed)
+        }
+        return Text(raw)
+    }
+}
+
+// MARK: - About Window View
+
+private struct WindowBackdropMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .underWindowBackground
+        view.blendingMode = .behindWindow
+        view.state = .followsWindowActiveState
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
+struct AboutView: View {
+    @EnvironmentObject var updateManager: UpdateManager
+    @State private var copiedInfo = false
+    @State private var showLicenseSheet = false
+    @State private var copyResetTask: Task<Void, Never>?
+
+    private var dateRowLabel: String {
+        updateManager.currentVersionReleaseDate != nil ? "Released" : "Build Date"
+    }
+
+    private var dateRowValue: String {
+        if let releaseDate = updateManager.currentVersionReleaseDate {
+            return AppMetadata.formattedDate(releaseDate)
+        }
+        if let buildDate = AppMetadata.buildDate {
+            return AppMetadata.formattedDate(buildDate)
+        }
+        return "Available offline"
+    }
+
+    var body: some View {
+        VStack(spacing: 18) {
+            headerSection
+            metadataCard
+            actionButtons
+            linkChipsRow
+            footerSection
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 28)
+        .padding(.bottom, 20)
+        .frame(width: 380)
+        .background(WindowBackdropMaterial().ignoresSafeArea())
+        .adaptiveFocusEffectDisabled()
+        .sheet(isPresented: $showLicenseSheet) {
+            LicenseSheetView(
+                isPresented: $showLicenseSheet,
+                referenceDate: updateManager.currentVersionReleaseDate
+            )
+        }
+        .onChange(of: showLicenseSheet) { isOpen in
+            if !isOpen {
+                AboutWindowController.shared.clearFocus()
+            }
+        }
+        .onDisappear {
+            copyResetTask?.cancel()
+            copyResetTask = nil
+        }
+    }
+
+    private var headerSection: some View {
+        VStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [Color.accentColor.opacity(0.24), Color.clear],
+                            center: .center,
+                            startRadius: 8,
+                            endRadius: 56
+                        )
+                    )
+                    .frame(width: 112, height: 112)
+
+                if let icon = NSApp.applicationIconImage {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 88, height: 88)
+                        .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 5)
+                } else {
+                    Image(systemName: "app.dashed")
+                        .font(.system(size: 64))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 88, height: 88)
+                }
+            }
+            .padding(.bottom, 2)
+
+            VStack(spacing: 3) {
+                Text(AppMetadata.appName)
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.primary)
+
+                Text("macOS Icon & Iconset Creator")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
+            Button {
+                copyDiagnostics()
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Version \(AppMetadata.versionDisplay)")
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.primary)
+
+                    Image(systemName: copiedInfo ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(copiedInfo ? .green : .secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .adaptiveInteractiveGlassCapsule()
+            }
+            .buttonStyle(.plain)
+            .help("Copy version and environment details")
+        }
+    }
+
+    private var metadataCard: some View {
+        VStack(spacing: 9) {
+            AboutInfoRow(label: dateRowLabel) {
+                Text(dateRowValue)
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.primary)
+            }
+
+            Divider().opacity(0.5)
+
+            AboutInfoRow(label: "Architecture") {
+                Text(AppMetadata.architecture)
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+            }
+
+            Divider().opacity(0.5)
+
+            AboutInfoRow(label: "System") {
+                Text(AppMetadata.macOSVersionString)
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.primary)
+            }
+
+            Divider().opacity(0.5)
+
+            AboutInfoRow(label: "Updates") {
+                updateStatusValue
+            }
+
+            Divider().opacity(0.5)
+
+            AboutInfoRow(label: "License") {
+                Button {
+                    showLicenseSheet = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("MIT License")
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
+    }
+
+    @ViewBuilder
+    private var updateStatusValue: some View {
+        if let update = updateManager.availableUpdate {
+            Button {
+                triggerUpdateAction()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.caption)
+                    Text("v\(update.version) Available")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+            }
+            .buttonStyle(.plain)
+        } else {
+            switch updateManager.state {
+            case .checking:
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Checking…")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            case .upToDate:
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                    Text("Up to Date")
+                        .font(.callout)
+                        .foregroundStyle(.primary)
+                }
+            default:
+                if let lastCheck = updateManager.lastCheckDate {
+                    Text("Checked \(AppMetadata.relativeDate(lastCheck))")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("GitHub Releases")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var actionButtons: some View {
+        AdaptiveGlassContainer(spacing: 10) {
+            if let update = updateManager.availableUpdate {
+                Button {
+                    triggerUpdateAction()
+                } label: {
+                    Label("Update to v\(update.version)", systemImage: "arrow.down.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .adaptiveGlassProminentButton()
+                .controlSize(.regular)
+            } else {
+                Button {
+                    triggerUpdateAction()
+                } label: {
+                    Label("Check for Updates…", systemImage: "arrow.triangle.2.circlepath")
+                        .frame(maxWidth: .infinity)
+                }
+                .adaptiveGlassButton()
+                .controlSize(.regular)
+            }
+
+            Button {
+                copyDiagnostics()
+            } label: {
+                Label(copiedInfo ? "Copied" : "Copy Info", systemImage: copiedInfo ? "checkmark" : "doc.on.doc")
+                    .frame(minWidth: 98)
+            }
+            .adaptiveGlassButton()
+            .controlSize(.regular)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var linkChipsRow: some View {
+        HStack(spacing: 8) {
+            AboutLinkChip(title: "GitHub", systemImage: "chevron.left.forwardslash.chevron.right", url: AppMetadata.repositoryURL)
+            AboutLinkChip(title: "Releases", systemImage: "shippingbox", url: AppMetadata.releasesURL)
+            AboutLinkChip(title: "Issues", systemImage: "ladybug", url: AppMetadata.issuesURL)
+        }
+    }
+
+    private var footerSection: some View {
+        Text("\(AppMetadata.copyrightLine(referenceDate: updateManager.currentVersionReleaseDate)) · Open-Source Software")
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
+            .multilineTextAlignment(.center)
+            .padding(.top, 2)
+    }
+
+    private func triggerUpdateAction() {
+        if let mainWindow = NSApp.windows.first(where: { $0.canBecomeMain && !($0 is AboutPanel) }) {
+            mainWindow.makeKeyAndOrderFront(nil)
+        }
+        if updateManager.availableUpdate != nil {
+            updateManager.presentAvailableUpdateSheet()
+        } else {
+            updateManager.checkForUpdatesManually()
+        }
+    }
+
+    private func copyDiagnostics() {
+        let text = AppMetadata.diagnosticsSummary(releaseDate: updateManager.currentVersionReleaseDate)
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+
+        withAnimation(.easeInOut(duration: 0.18)) {
+            copiedInfo = true
+        }
+        copyResetTask?.cancel()
+        copyResetTask = Task {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.18)) {
+                copiedInfo = false
+            }
+        }
+    }
+}
+
+private struct AboutInfoRow<Value: View>: View {
+    let label: String
+    @ViewBuilder let value: () -> Value
+
+    init(label: String, @ViewBuilder value: @escaping () -> Value) {
+        self.label = label
+        self.value = value
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text(label)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 12)
+            value()
+        }
+    }
+}
+
+private struct AboutLinkChip: View {
+    let title: String
+    let systemImage: String
+    let url: URL
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            NSWorkspace.shared.open(url)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11, weight: .medium))
+                Text(title)
+                    .font(.caption.weight(.medium))
+            }
+            .foregroundStyle(isHovered ? .primary : .secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                Capsule()
+                    .fill(Color.primary.opacity(isHovered ? 0.10 : 0.05))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(isHovered ? 0.14 : 0.07), lineWidth: 0.5)
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.15)) {
+                isHovered = hovering
+            }
+        }
+    }
+}
+
+private struct LicenseSheetView: View {
+    @Binding var isPresented: Bool
+    let referenceDate: Date?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("MIT License")
+                        .font(.headline)
+                    Text("\(AppMetadata.appName) · Open-Source Software")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            ScrollView {
+                Text(AppMetadata.mitLicenseText(referenceDate: referenceDate))
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .padding(12)
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            )
+
+            HStack {
+                Button("View on GitHub") {
+                    NSWorkspace.shared.open(AppMetadata.licenseURL)
+                }
+                .adaptiveGlassButton()
+
+                Spacer()
+
+                Button("Done") {
+                    isPresented = false
+                }
+                .adaptiveGlassProminentButton()
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 420, height: 340)
+        .adaptiveFocusEffectDisabled()
+    }
+}
+
 // MARK: - Previews
 
 struct ContentView_Previews: PreviewProvider {
     static var previews: some View {
         ContentView()
             .environmentObject(GlobalVariables())
+            .environmentObject(UpdateManager())
             .frame(width: 740, height: 520)
     }
 }

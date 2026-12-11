@@ -15,6 +15,7 @@
 
 import SwiftUI
 import AppKit
+import Darwin
 import UniformTypeIdentifiers
 
 // MARK: - Supporting Models
@@ -92,18 +93,124 @@ struct ExportToast: Equatable {
     let isError: Bool
 }
 
+struct PersistedRGBA: Codable, Equatable, Sendable {
+    var red: Double
+    var green: Double
+    var blue: Double
+    var alpha: Double
+
+    init(red: Double, green: Double, blue: Double, alpha: Double) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+        self.alpha = alpha
+    }
+
+    init(color: NSColor) {
+        let converted = color.usingColorSpace(.sRGB)
+            ?? color.usingColorSpace(.deviceRGB)
+            ?? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+        self.red = Double(converted.redComponent)
+        self.green = Double(converted.greenComponent)
+        self.blue = Double(converted.blueComponent)
+        self.alpha = Double(converted.alphaComponent)
+    }
+
+    var nsColor: NSColor {
+        NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
+    }
+
+    func matches(_ other: PersistedRGBA, tolerance: Double = 0.005) -> Bool {
+        abs(red - other.red) < tolerance
+            && abs(green - other.green) < tolerance
+            && abs(blue - other.blue) < tolerance
+            && abs(alpha - other.alpha) < tolerance
+    }
+}
+
+struct PersistedAppSettings: Codable, Equatable, Sendable {
+    var enableRoundedCorners: Bool = true
+    var enableIconShadow: Bool = true
+    var enablePadding: Bool = true
+    var backgroundColor: PersistedRGBA = PersistedRGBA(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+    var colorOption: String = "white"
+    var savedSwatches: [PersistedRGBA] = PersistedAppSettings.defaultSwatches
+    var exportModeRawValue: Int = IconExportMode.iconset.rawValue
+    var selectedResolutions: [Int] = IconResolution.allCases.map(\.rawValue)
+    var canvasBackdropRawValue: String = CanvasBackdrop.auto.rawValue
+    var showIconGrid: Bool = false
+    var showInspector: Bool = true
+    var destinationPath: String = ""
+
+    static let defaultSwatches: [PersistedRGBA] = [
+        PersistedRGBA(red: 0.99, green: 0.93, blue: 0.80, alpha: 1.0),
+        PersistedRGBA(red: 0.67, green: 0.87, blue: 0.56, alpha: 1.0),
+        PersistedRGBA(red: 0.92, green: 0.96, blue: 0.62, alpha: 1.0),
+        PersistedRGBA(red: 0.97, green: 0.77, blue: 0.65, alpha: 1.0),
+        PersistedRGBA(red: 0.80, green: 0.12, blue: 0.08, alpha: 1.0),
+        PersistedRGBA(red: 0.51, green: 0.71, blue: 0.97, alpha: 1.0)
+    ]
+
+    static let defaults = PersistedAppSettings()
+
+    init(
+        enableRoundedCorners: Bool = true,
+        enableIconShadow: Bool = true,
+        enablePadding: Bool = true,
+        backgroundColor: PersistedRGBA = PersistedRGBA(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0),
+        colorOption: String = "white",
+        savedSwatches: [PersistedRGBA] = PersistedAppSettings.defaultSwatches,
+        exportModeRawValue: Int = IconExportMode.iconset.rawValue,
+        selectedResolutions: [Int] = IconResolution.allCases.map(\.rawValue),
+        canvasBackdropRawValue: String = CanvasBackdrop.auto.rawValue,
+        showIconGrid: Bool = false,
+        showInspector: Bool = true,
+        destinationPath: String = ""
+    ) {
+        self.enableRoundedCorners = enableRoundedCorners
+        self.enableIconShadow = enableIconShadow
+        self.enablePadding = enablePadding
+        self.backgroundColor = backgroundColor
+        self.colorOption = colorOption
+        self.savedSwatches = savedSwatches
+        self.exportModeRawValue = exportModeRawValue
+        self.selectedResolutions = selectedResolutions
+        self.canvasBackdropRawValue = canvasBackdropRawValue
+        self.showIconGrid = showIconGrid
+        self.showInspector = showInspector
+        self.destinationPath = destinationPath
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Self.defaults
+        enableRoundedCorners = try container.decodeIfPresent(Bool.self, forKey: .enableRoundedCorners) ?? d.enableRoundedCorners
+        enableIconShadow = try container.decodeIfPresent(Bool.self, forKey: .enableIconShadow) ?? d.enableIconShadow
+        enablePadding = try container.decodeIfPresent(Bool.self, forKey: .enablePadding) ?? d.enablePadding
+        backgroundColor = try container.decodeIfPresent(PersistedRGBA.self, forKey: .backgroundColor) ?? d.backgroundColor
+        colorOption = try container.decodeIfPresent(String.self, forKey: .colorOption) ?? d.colorOption
+        savedSwatches = try container.decodeIfPresent([PersistedRGBA].self, forKey: .savedSwatches) ?? d.savedSwatches
+        exportModeRawValue = try container.decodeIfPresent(Int.self, forKey: .exportModeRawValue) ?? d.exportModeRawValue
+        selectedResolutions = try container.decodeIfPresent([Int].self, forKey: .selectedResolutions) ?? d.selectedResolutions
+        canvasBackdropRawValue = try container.decodeIfPresent(String.self, forKey: .canvasBackdropRawValue) ?? d.canvasBackdropRawValue
+        showIconGrid = try container.decodeIfPresent(Bool.self, forKey: .showIconGrid) ?? d.showIconGrid
+        showInspector = try container.decodeIfPresent(Bool.self, forKey: .showInspector) ?? d.showInspector
+        destinationPath = try container.decodeIfPresent(String.self, forKey: .destinationPath) ?? d.destinationPath
+    }
+}
+
 // MARK: - Application State
 
 @MainActor
 final class GlobalVariables: ObservableObject {
     @Published var isToggled_All = true
-    @Published var isToggled_16 = true
-    @Published var isToggled_32 = true
-    @Published var isToggled_64 = true
-    @Published var isToggled_128 = true
-    @Published var isToggled_256 = true
-    @Published var isToggled_512 = true
-    @Published var isToggled_1024 = true
+    @Published var isToggled_16 = true { didSet { if !isRestoringSettings { saveSettingsNow() } } }
+    @Published var isToggled_32 = true { didSet { if !isRestoringSettings { saveSettingsNow() } } }
+    @Published var isToggled_64 = true { didSet { if !isRestoringSettings { saveSettingsNow() } } }
+    @Published var isToggled_128 = true { didSet { if !isRestoringSettings { saveSettingsNow() } } }
+    @Published var isToggled_256 = true { didSet { if !isRestoringSettings { saveSettingsNow() } } }
+    @Published var isToggled_512 = true { didSet { if !isRestoringSettings { saveSettingsNow() } } }
+    @Published var isToggled_1024 = true { didSet { if !isRestoringSettings { saveSettingsNow() } } }
 
     @Published var imagePath: String?
     @Published var outputText = ""
@@ -113,39 +220,56 @@ final class GlobalVariables: ObservableObject {
     @Published var selectedImage: NSImage? = nil
 
     // Options
-    @Published var enableRoundedCorners: Bool = true
-    @Published var enableIconShadow: Bool = true
-    @Published var enablePadding: Bool = true
+    @Published var enableRoundedCorners: Bool = true { didSet { if !isRestoringSettings { saveSettingsNow() } } }
+    @Published var enableIconShadow: Bool = true { didSet { if !isRestoringSettings { saveSettingsNow() } } }
+    @Published var enablePadding: Bool = true { didSet { if !isRestoringSettings { saveSettingsNow() } } }
 
     // Color Selection
-    @Published var selectedBackgroundColor: NSColor = NSColor(white: 1.0, alpha: 1.0)
-    @Published var colorOption: String = "custom"
-    @Published var savedSwatches: [NSColor] = [
-        NSColor(srgbRed: 0.99, green: 0.93, blue: 0.80, alpha: 1.0),
-        NSColor(srgbRed: 0.67, green: 0.87, blue: 0.56, alpha: 1.0),
-        NSColor(srgbRed: 0.92, green: 0.96, blue: 0.62, alpha: 1.0),
-        NSColor(srgbRed: 0.97, green: 0.77, blue: 0.65, alpha: 1.0),
-        NSColor(srgbRed: 0.80, green: 0.12, blue: 0.08, alpha: 1.0),
-        NSColor(srgbRed: 0.51, green: 0.71, blue: 0.97, alpha: 1.0)
-    ]
+    @Published var selectedBackgroundColor: NSColor = NSColor(white: 1.0, alpha: 1.0) {
+        didSet {
+            if !isRestoringSettings {
+                scheduleDebouncedSave()
+            }
+        }
+    }
+    @Published var colorOption: String = "white" { didSet { if !isRestoringSettings { saveSettingsNow() } } }
+    @Published var savedSwatches: [NSColor] = PersistedAppSettings.defaultSwatches.map(\.nsColor) {
+        didSet {
+            if !isRestoringSettings {
+                saveSettingsNow()
+            }
+        }
+    }
 
     // Destination Path
-    @Published var destinationPath = ""
+    @Published var destinationPath = "" { didSet { if !isRestoringSettings { saveSettingsNow() } } }
     @Published var selectedImageName = ""
 
     // Modern UI State
-    @Published var exportMode: IconExportMode = .iconset
-    @Published var canvasBackdrop: CanvasBackdrop = .auto
-    @Published var showIconGrid: Bool = false
-    @Published var showInspector: Bool = true
+    @Published var exportMode: IconExportMode = .iconset { didSet { if !isRestoringSettings { saveSettingsNow() } } }
+    @Published var canvasBackdrop: CanvasBackdrop = .auto { didSet { if !isRestoringSettings { saveSettingsNow() } } }
+    @Published var showIconGrid: Bool = false { didSet { if !isRestoringSettings { saveSettingsNow() } } }
+    @Published var showInspector: Bool = true { didSet { if !isRestoringSettings { scheduleDebouncedSave() } } }
     @Published var isSamplingImageColor: Bool = false
     @Published var colorSampleCompletedCount: Int = 0
     @Published var isExporting: Bool = false
     @Published var exportToast: ExportToast? = nil
     @Published var imagePixelSize: CGSize? = nil
 
+    private enum PersistenceKeys {
+        static let savedSettings = "icnsCreator.savedSettings.v1"
+    }
+
+    private let defaults: UserDefaults
+    private var isRestoringSettings = false
+    private var pendingSaveTask: Task<Void, Never>?
     private var imageBitmapRep: NSBitmapImageRep?
     private var toastDismissTask: Task<Void, Never>?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        loadSavedSettings()
+    }
 
     var selectedResolutions: [Int] {
         IconResolution.allCases.compactMap { res in
@@ -159,6 +283,10 @@ final class GlobalVariables: ObservableObject {
 
     var canExport: Bool {
         selectedImage != nil && !isExporting && (exportMode == .iconset || hasSelectedResolutions)
+    }
+
+    var isInspectorVisible: Bool {
+        selectedImage != nil && showInspector
     }
 
     func loadImage(from url: URL) {
@@ -258,7 +386,124 @@ final class GlobalVariables: ObservableObject {
         }
     }
 
+    var hasCustomSettings: Bool {
+        let d = PersistedAppSettings.defaults
+        if enableRoundedCorners != d.enableRoundedCorners
+            || enableIconShadow != d.enableIconShadow
+            || enablePadding != d.enablePadding
+            || exportMode.rawValue != d.exportModeRawValue
+            || canvasBackdrop.rawValue != d.canvasBackdropRawValue
+            || showIconGrid != d.showIconGrid
+            || showInspector != d.showInspector
+            || destinationPath != d.destinationPath
+            || Set(selectedResolutions) != Set(d.selectedResolutions) {
+            return true
+        }
+        if !PersistedRGBA(color: selectedBackgroundColor).matches(d.backgroundColor) {
+            return true
+        }
+        let currentSwatches = savedSwatches.map(PersistedRGBA.init(color:))
+        if currentSwatches.count != d.savedSwatches.count {
+            return true
+        }
+        for (lhs, rhs) in zip(currentSwatches, d.savedSwatches) where !lhs.matches(rhs) {
+            return true
+        }
+        return false
+    }
+
+    func saveSettingsNow() {
+        guard !isRestoringSettings else { return }
+        pendingSaveTask?.cancel()
+        pendingSaveTask = nil
+
+        if let data = try? JSONEncoder().encode(currentPersistedSettings()) {
+            defaults.set(data, forKey: PersistenceKeys.savedSettings)
+        }
+    }
+
+    func resetSettingsToDefaults() {
+        pendingSaveTask?.cancel()
+        pendingSaveTask = nil
+
+        isRestoringSettings = true
+        apply(PersistedAppSettings.defaults)
+        defaults.removeObject(forKey: PersistenceKeys.savedSettings)
+        isRestoringSettings = false
+
+        showToast(
+            ExportToast(
+                title: "Settings Reset",
+                subtitle: "Restored default appearance and export preferences.",
+                outputURL: nil,
+                isError: false
+            )
+        )
+    }
+
+    private func scheduleDebouncedSave() {
+        guard !isRestoringSettings else { return }
+        pendingSaveTask?.cancel()
+        pendingSaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled else { return }
+            self?.saveSettingsNow()
+        }
+    }
+
+    private func loadSavedSettings() {
+        guard let data = defaults.data(forKey: PersistenceKeys.savedSettings),
+              let decoded = try? JSONDecoder().decode(PersistedAppSettings.self, from: data) else {
+            return
+        }
+        isRestoringSettings = true
+        defer { isRestoringSettings = false }
+        apply(decoded)
+    }
+
+    private func apply(_ settings: PersistedAppSettings) {
+        enableRoundedCorners = settings.enableRoundedCorners
+        enableIconShadow = settings.enableIconShadow
+        enablePadding = settings.enablePadding
+        selectedBackgroundColor = settings.backgroundColor.nsColor
+        colorOption = settings.colorOption
+        savedSwatches = settings.savedSwatches.map(\.nsColor)
+        exportMode = IconExportMode(rawValue: settings.exportModeRawValue) ?? .iconset
+        canvasBackdrop = CanvasBackdrop(rawValue: settings.canvasBackdropRawValue) ?? .auto
+        showIconGrid = settings.showIconGrid
+        showInspector = settings.showInspector
+        destinationPath = settings.destinationPath
+
+        let enabledSet = Set(settings.selectedResolutions)
+        isToggled_16 = enabledSet.contains(IconResolution.r16.rawValue)
+        isToggled_32 = enabledSet.contains(IconResolution.r32.rawValue)
+        isToggled_64 = enabledSet.contains(IconResolution.r64.rawValue)
+        isToggled_128 = enabledSet.contains(IconResolution.r128.rawValue)
+        isToggled_256 = enabledSet.contains(IconResolution.r256.rawValue)
+        isToggled_512 = enabledSet.contains(IconResolution.r512.rawValue)
+        isToggled_1024 = enabledSet.contains(IconResolution.r1024.rawValue)
+        isToggled_All = IconResolution.allCases.allSatisfy { enabledSet.contains($0.rawValue) }
+    }
+
+    private func currentPersistedSettings() -> PersistedAppSettings {
+        PersistedAppSettings(
+            enableRoundedCorners: enableRoundedCorners,
+            enableIconShadow: enableIconShadow,
+            enablePadding: enablePadding,
+            backgroundColor: PersistedRGBA(color: selectedBackgroundColor),
+            colorOption: colorOption,
+            savedSwatches: savedSwatches.map(PersistedRGBA.init(color:)),
+            exportModeRawValue: exportMode.rawValue,
+            selectedResolutions: selectedResolutions,
+            canvasBackdropRawValue: canvasBackdrop.rawValue,
+            showIconGrid: showIconGrid,
+            showInspector: showInspector,
+            destinationPath: destinationPath
+        )
+    }
+
     func setResolution(_ res: IconResolution, enabled: Bool) {
+        isRestoringSettings = true
         switch res {
         case .r16: isToggled_16 = enabled
         case .r32: isToggled_32 = enabled
@@ -269,9 +514,12 @@ final class GlobalVariables: ObservableObject {
         case .r1024: isToggled_1024 = enabled
         }
         isToggled_All = IconResolution.allCases.allSatisfy { isResolutionEnabled($0) }
+        isRestoringSettings = false
+        saveSettingsNow()
     }
 
     func toggleAllResolutions(_ enabled: Bool) {
+        isRestoringSettings = true
         isToggled_All = enabled
         isToggled_16 = enabled
         isToggled_32 = enabled
@@ -280,6 +528,8 @@ final class GlobalVariables: ObservableObject {
         isToggled_256 = enabled
         isToggled_512 = enabled
         isToggled_1024 = enabled
+        isRestoringSettings = false
+        saveSettingsNow()
     }
 
     func showToast(_ toast: ExportToast) {
@@ -434,19 +684,59 @@ final class GlobalVariables: ObservableObject {
 
 // MARK: - App Entry Point
 
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var globalVariables: GlobalVariables?
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        globalVariables?.saveSettingsNow()
+    }
+}
+
 @main
 struct icns_creatorApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var globalVariables = GlobalVariables()
+    @StateObject private var updateManager = UpdateManager()
 
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .frame(minWidth: 640, minHeight: 460)
                 .environmentObject(globalVariables)
+                .environmentObject(updateManager)
+                .onAppear {
+                    appDelegate.globalVariables = globalVariables
+                }
         }
         .windowToolbarStyle(.unified(showsTitle: true))
         .modernWindowDefaults()
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About \(AppMetadata.appName)") {
+                    AboutWindowController.shared.show(updateManager: updateManager)
+                }
+
+                Divider()
+
+                Button("Check for Updates…") {
+                    updateManager.checkForUpdatesManually()
+                }
+
+                Toggle("Automatically Check for Updates", isOn: $updateManager.automaticallyChecksForUpdates)
+            }
+
+            CommandGroup(replacing: .appSettings) {
+                Button("Reset Settings to Defaults") {
+                    globalVariables.resetSettingsToDefaults()
+                }
+                .disabled(!globalVariables.hasCustomSettings)
+            }
+
             CommandGroup(replacing: .newItem) {
                 Button("Open Image…") {
                     globalVariables.presentOpenImagePanel()
@@ -468,12 +758,11 @@ struct icns_creatorApp: App {
                 }
                 .keyboardShortcut("g", modifiers: .command)
 
-                Button(globalVariables.showInspector ? "Hide Inspector" : "Show Inspector") {
-                    withAnimation(.snappy(duration: 0.2)) {
-                        globalVariables.showInspector.toggle()
-                    }
+                Button(globalVariables.isInspectorVisible ? "Hide Inspector" : "Show Inspector") {
+                    globalVariables.showInspector.toggle()
                 }
                 .keyboardShortcut("i", modifiers: [.command, .option])
+                .disabled(globalVariables.selectedImage == nil)
             }
         }
     }
@@ -510,6 +799,586 @@ extension Scene {
             return windowBackgroundDragBehavior(.enabled)
         } else {
             return self
+        }
+    }
+}
+
+// MARK: - App Metadata
+
+enum AppMetadata {
+    static let repositoryURL = URL(string: "https://github.com/alptugan/icns-creator")!
+    static let releasesURL = URL(string: "https://github.com/alptugan/icns-creator/releases")!
+    static let issuesURL = URL(string: "https://github.com/alptugan/icns-creator/issues")!
+    static let licenseURL = URL(string: "https://github.com/alptugan/icns-creator/blob/main/LICENSE.md")!
+
+    static var appName: String {
+        let info = Bundle.main.infoDictionary
+        if let display = info?["CFBundleDisplayName"] as? String, !display.isEmpty {
+            return display
+        }
+        if let name = info?["CFBundleName"] as? String, !name.isEmpty {
+            return name
+        }
+        return "icns creator"
+    }
+
+    static var shortVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { $0.isEmpty ? nil : $0 } ?? "4.0"
+    }
+
+    static var buildNumber: String? {
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    static var versionDisplay: String {
+        if let build = buildNumber, build != shortVersion {
+            return "\(shortVersion) (\(build))"
+        }
+        return shortVersion
+    }
+
+    static var bundleIdentifier: String {
+        Bundle.main.bundleIdentifier ?? "com.alptugan.icns-creator"
+    }
+
+    static var minimumMacOSVersion: String {
+        (Bundle.main.infoDictionary?["LSMinimumSystemVersion"] as? String) ?? "12.0"
+    }
+
+    static var buildDate: Date? {
+        let candidateURLs = [Bundle.main.executableURL, Bundle.main.bundleURL].compactMap { $0 }
+        for url in candidateURLs {
+            if let values = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
+               let date = values.contentModificationDate {
+                return date
+            }
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+               let date = (attrs[.modificationDate] as? Date) ?? (attrs[.creationDate] as? Date) {
+                return date
+            }
+        }
+        return nil
+    }
+
+    static var architecture: String {
+        #if arch(arm64)
+        return "Apple Silicon"
+        #elseif arch(x86_64)
+        var translated: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        if sysctlbyname("sysctl.proc_translated", &translated, &size, nil, 0) == 0, translated == 1 {
+            return "Intel (Rosetta 2)"
+        }
+        return "Intel"
+        #else
+        return "Unknown"
+        #endif
+    }
+
+    static var macOSVersionString: String {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        if os.patchVersion > 0 {
+            return "macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+        }
+        return "macOS \(os.majorVersion).\(os.minorVersion)"
+    }
+
+    static func formattedDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        return formatter.string(from: date)
+    }
+
+    static func relativeDate(_ date: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: date, relativeTo: Date())
+    }
+
+    static func copyrightYear(referenceDate: Date? = nil) -> Int {
+        let candidateDate = referenceDate ?? buildDate ?? Date()
+        let latestDate = max(candidateDate, Date())
+        let year = Calendar.current.component(.year, from: latestDate)
+        return max(2023, year)
+    }
+
+    static func copyrightLine(referenceDate: Date? = nil) -> String {
+        "© 2023–\(copyrightYear(referenceDate: referenceDate)) Alp Tuğan"
+    }
+
+    static func mitLicenseText(referenceDate: Date? = nil) -> String {
+        """
+        MIT License
+
+        Copyright (c) 2023–\(copyrightYear(referenceDate: referenceDate)) Alp Tuğan
+
+        Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+        The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+        """
+    }
+
+    static func diagnosticsSummary(releaseDate: Date? = nil) -> String {
+        var lines: [String] = [
+            "\(appName) \(versionDisplay)"
+        ]
+        if let releaseDate {
+            lines.append("Released: \(formattedDate(releaseDate))")
+        } else if let build = buildDate {
+            lines.append("Build Date: \(formattedDate(build))")
+        }
+        lines.append("Architecture: \(architecture)")
+        lines.append("System: \(macOSVersionString) (Min: macOS \(minimumMacOSVersion))")
+        lines.append("Bundle ID: \(bundleIdentifier)")
+        return lines.joined(separator: "\n")
+    }
+}
+
+// MARK: - About Window
+
+final class AboutPanel: NSPanel {
+    override func cancelOperation(_ sender: Any?) {
+        close()
+    }
+}
+
+@MainActor
+final class AboutWindowController {
+    static let shared = AboutWindowController()
+    private var panel: AboutPanel?
+
+    func show(updateManager: UpdateManager) {
+        if let existing = panel {
+            NSApp.activate(ignoringOtherApps: true)
+            existing.makeKeyAndOrderFront(nil)
+            clearFocus(existing)
+            return
+        }
+
+        let rootView = AboutView()
+            .environmentObject(updateManager)
+        let hostingController = NSHostingController(rootView: rootView)
+
+        let panel = AboutPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 380, height: 472),
+            styleMask: [.titled, .closable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        panel.title = "About \(AppMetadata.appName)"
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isMovableByWindowBackground = true
+        panel.isReleasedWhenClosed = false
+        panel.isFloatingPanel = false
+        panel.hidesOnDeactivate = false
+        panel.autorecalculatesKeyViewLoop = false
+        panel.initialFirstResponder = nil
+        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        panel.standardWindowButton(.zoomButton)?.isHidden = true
+        panel.contentViewController = hostingController
+
+        hostingController.view.layoutSubtreeIfNeeded()
+        let fitHeight = hostingController.view.fittingSize.height
+        panel.setContentSize(NSSize(width: 380, height: max(fitHeight, 440)))
+
+        if let mainWindow = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible && !($0 is AboutPanel) }) {
+            let mainFrame = mainWindow.frame
+            let panelSize = panel.frame.size
+            let originX = mainFrame.midX - panelSize.width / 2
+            let originY = mainFrame.midY - panelSize.height / 2
+            panel.setFrameOrigin(NSPoint(x: originX, y: originY))
+        } else {
+            panel.center()
+        }
+
+        self.panel = panel
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        clearFocus(panel)
+    }
+
+    func clearFocus() {
+        guard let panel else { return }
+        clearFocus(panel)
+    }
+
+    private func clearFocus(_ targetPanel: AboutPanel) {
+        targetPanel.makeFirstResponder(nil)
+        DispatchQueue.main.async {
+            targetPanel.makeFirstResponder(nil)
+        }
+    }
+
+    func close() {
+        panel?.close()
+    }
+}
+
+// MARK: - Software Updates
+
+struct SemanticVersion: Comparable, Equatable, Sendable {
+    let components: [Int]
+
+    init?(_ raw: String) {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
+            trimmed.removeFirst()
+        }
+        if let suffixStart = trimmed.firstIndex(where: { $0 == "-" || $0 == "+" }) {
+            trimmed = String(trimmed[..<suffixStart])
+        }
+        guard !trimmed.isEmpty else { return nil }
+
+        let parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
+        var parsed: [Int] = []
+        parsed.reserveCapacity(parts.count)
+        for part in parts {
+            guard let num = Int(part), num >= 0 else { return nil }
+            parsed.append(num)
+        }
+        self.components = parsed
+    }
+
+    var normalizedString: String {
+        components.map(String.init).joined(separator: ".")
+    }
+
+    static func == (lhs: SemanticVersion, rhs: SemanticVersion) -> Bool {
+        let count = max(lhs.components.count, rhs.components.count)
+        for i in 0..<count {
+            let a = i < lhs.components.count ? lhs.components[i] : 0
+            let b = i < rhs.components.count ? rhs.components[i] : 0
+            if a != b { return false }
+        }
+        return true
+    }
+
+    static func < (lhs: SemanticVersion, rhs: SemanticVersion) -> Bool {
+        let count = max(lhs.components.count, rhs.components.count)
+        for i in 0..<count {
+            let a = i < lhs.components.count ? lhs.components[i] : 0
+            let b = i < rhs.components.count ? rhs.components[i] : 0
+            if a != b { return a < b }
+        }
+        return false
+    }
+}
+
+struct AppReleaseInfo: Equatable, Sendable {
+    let rawTag: String
+    let version: String
+    let title: String
+    let releaseNotes: String
+    let releasePageURL: URL
+    let downloadAssetURL: URL?
+    let downloadAssetSizeBytes: Int64?
+    let publishedDate: Date?
+
+    var formattedFileSize: String? {
+        guard let bytes = downloadAssetSizeBytes, bytes > 0 else { return nil }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
+protocol UpdateCheckingProvider: Sendable {
+    func fetchLatestRelease() async throws -> AppReleaseInfo
+}
+
+enum UpdateCheckError: LocalizedError {
+    case invalidResponse
+    case rateLimited
+    case noPublishedReleases
+    case httpError(Int)
+    case invalidVersionTag(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidResponse:
+            return "GitHub returned an unexpected response."
+        case .rateLimited:
+            return "GitHub API rate limit reached. Please try again in a few minutes."
+        case .noPublishedReleases:
+            return "No published GitHub releases were found."
+        case .httpError(let status):
+            return "GitHub returned HTTP status \(status)."
+        case .invalidVersionTag(let tag):
+            return "Release tag “\(tag)” is not a valid version number."
+        }
+    }
+}
+
+struct GitHubReleaseUpdateProvider: UpdateCheckingProvider {
+    let owner: String
+    let repo: String
+    let userAgentVersion: String
+
+    init(owner: String = "alptugan", repo: String = "icns-creator", userAgentVersion: String = "4.0") {
+        self.owner = owner
+        self.repo = repo
+        self.userAgentVersion = userAgentVersion
+    }
+
+    private struct GitHubReleaseDTO: Decodable {
+        struct AssetDTO: Decodable {
+            let name: String
+            let browserDownloadUrl: String
+            let size: Int64?
+
+            enum CodingKeys: String, CodingKey {
+                case name
+                case browserDownloadUrl = "browser_download_url"
+                case size
+            }
+        }
+
+        let tagName: String
+        let name: String?
+        let body: String?
+        let htmlUrl: String
+        let publishedAt: String?
+        let draft: Bool?
+        let prerelease: Bool?
+        let assets: [AssetDTO]?
+
+        enum CodingKeys: String, CodingKey {
+            case tagName = "tag_name"
+            case name
+            case body
+            case htmlUrl = "html_url"
+            case publishedAt = "published_at"
+            case draft
+            case prerelease
+            case assets
+        }
+    }
+
+    func fetchLatestRelease() async throws -> AppReleaseInfo {
+        guard let apiURL = URL(string: "https://api.github.com/repos/\(owner)/\(repo)/releases/latest") else {
+            throw UpdateCheckError.invalidResponse
+        }
+
+        var request = URLRequest(url: apiURL)
+        request.timeoutInterval = 12
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("icns-creator/\(userAgentVersion)", forHTTPHeaderField: "User-Agent")
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw UpdateCheckError.invalidResponse
+        }
+
+        switch http.statusCode {
+        case 200..<300:
+            break
+        case 403:
+            throw UpdateCheckError.rateLimited
+        case 404:
+            throw UpdateCheckError.noPublishedReleases
+        default:
+            throw UpdateCheckError.httpError(http.statusCode)
+        }
+
+        let dto = try JSONDecoder().decode(GitHubReleaseDTO.self, from: data)
+        if dto.draft == true {
+            throw UpdateCheckError.noPublishedReleases
+        }
+        guard let parsedVersion = SemanticVersion(dto.tagName) else {
+            throw UpdateCheckError.invalidVersionTag(dto.tagName)
+        }
+        guard let pageURL = URL(string: dto.htmlUrl) else {
+            throw UpdateCheckError.invalidResponse
+        }
+
+        let preferredAsset = dto.assets?.first { asset in
+            let lower = asset.name.lowercased()
+            return lower.hasSuffix(".zip") || lower.hasSuffix(".dmg")
+        } ?? dto.assets?.first
+
+        let downloadURL = preferredAsset.flatMap { URL(string: $0.browserDownloadUrl) }
+
+        let publishedDate: Date?
+        if let rawDate = dto.publishedAt {
+            let isoWithFraction = ISO8601DateFormatter()
+            isoWithFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let isoBasic = ISO8601DateFormatter()
+            isoBasic.formatOptions = [.withInternetDateTime]
+            publishedDate = isoWithFraction.date(from: rawDate) ?? isoBasic.date(from: rawDate)
+        } else {
+            publishedDate = nil
+        }
+
+        let cleanTitle = (dto.name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? dto.tagName
+        let cleanNotes = (dto.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return AppReleaseInfo(
+            rawTag: dto.tagName,
+            version: parsedVersion.normalizedString,
+            title: cleanTitle,
+            releaseNotes: cleanNotes,
+            releasePageURL: pageURL,
+            downloadAssetURL: downloadURL,
+            downloadAssetSizeBytes: preferredAsset?.size,
+            publishedDate: publishedDate
+        )
+    }
+}
+
+@MainActor
+final class UpdateManager: ObservableObject {
+    enum UpdateCheckState: Equatable {
+        case idle
+        case checking
+        case upToDate(currentVersion: String)
+        case available(AppReleaseInfo)
+        case error(String)
+    }
+
+    @Published var state: UpdateCheckState = .idle
+    @Published var availableUpdate: AppReleaseInfo? = nil
+    @Published var presentSheetCounter: Int = 0
+    @Published var dismissSheetCounter: Int = 0
+    @Published private(set) var currentVersionReleaseDate: Date? = nil
+    @Published private(set) var lastCheckDate: Date? = nil
+    @Published var automaticallyChecksForUpdates: Bool {
+        didSet {
+            defaults.set(automaticallyChecksForUpdates, forKey: Keys.autoCheckUpdates)
+        }
+    }
+
+    let releasesPageFallbackURL = URL(string: "https://github.com/alptugan/icns-creator/releases")!
+
+    private enum Keys {
+        static let autoCheckUpdates = "icnsCreator.autoCheckUpdates"
+        static let skippedVersion = "icnsCreator.skippedVersion"
+        static let lastCheckDate = "icnsCreator.lastUpdateCheckDate"
+        static let cachedReleaseDatePrefix = "icnsCreator.releaseDate."
+    }
+
+    private let defaults: UserDefaults
+    private let provider: UpdateCheckingProvider
+    private let checkInterval: TimeInterval = 24 * 60 * 60
+    private var hasScheduledLaunchCheck = false
+    private var activeCheckTask: Task<Void, Never>?
+
+    var currentVersion: String {
+        let raw = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.0"
+        return SemanticVersion(raw)?.normalizedString ?? raw
+    }
+
+    init(defaults: UserDefaults = .standard, provider: UpdateCheckingProvider? = nil) {
+        self.defaults = defaults
+        if defaults.object(forKey: Keys.autoCheckUpdates) == nil {
+            self.automaticallyChecksForUpdates = true
+        } else {
+            self.automaticallyChecksForUpdates = defaults.bool(forKey: Keys.autoCheckUpdates)
+        }
+        let appVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.0"
+        self.provider = provider ?? GitHubReleaseUpdateProvider(userAgentVersion: appVer)
+        self.lastCheckDate = defaults.object(forKey: Keys.lastCheckDate) as? Date
+        self.currentVersionReleaseDate = defaults.object(forKey: Keys.cachedReleaseDatePrefix + currentVersion) as? Date
+    }
+
+    func scheduleLaunchCheckIfNeeded() {
+        guard !hasScheduledLaunchCheck else { return }
+        hasScheduledLaunchCheck = true
+        guard automaticallyChecksForUpdates else { return }
+
+        if let lastCheck = defaults.object(forKey: Keys.lastCheckDate) as? Date,
+           Date().timeIntervalSince(lastCheck) < checkInterval {
+            return
+        }
+
+        activeCheckTask?.cancel()
+        activeCheckTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled, let self else { return }
+            await self.performCheck(userInitiated: false)
+        }
+    }
+
+    func checkForUpdatesManually() {
+        activeCheckTask?.cancel()
+        state = .checking
+        presentSheetCounter += 1
+
+        activeCheckTask = Task { [weak self] in
+            guard let self else { return }
+            await self.performCheck(userInitiated: true)
+        }
+    }
+
+    func presentAvailableUpdateSheet() {
+        guard let release = availableUpdate else { return }
+        state = .available(release)
+        presentSheetCounter += 1
+    }
+
+    func openDownload(for release: AppReleaseInfo) {
+        NSWorkspace.shared.open(release.downloadAssetURL ?? release.releasePageURL)
+        dismissSheetCounter += 1
+    }
+
+    func openReleasePage(for release: AppReleaseInfo) {
+        NSWorkspace.shared.open(release.releasePageURL)
+    }
+
+    func openReleasesFallbackPage() {
+        NSWorkspace.shared.open(releasesPageFallbackURL)
+    }
+
+    func skipVersion(_ version: String) {
+        defaults.set(version, forKey: Keys.skippedVersion)
+        availableUpdate = nil
+        dismissSheetCounter += 1
+    }
+
+    private func performCheck(userInitiated: Bool) async {
+        do {
+            let release = try await provider.fetchLatestRelease()
+            guard !Task.isCancelled else { return }
+
+            let now = Date()
+            defaults.set(now, forKey: Keys.lastCheckDate)
+            lastCheckDate = now
+
+            let currentSemVer = SemanticVersion(currentVersion) ?? SemanticVersion("0.0")!
+            let latestSemVer = SemanticVersion(release.version) ?? SemanticVersion("0.0")!
+
+            if latestSemVer == currentSemVer, let published = release.publishedDate {
+                defaults.set(published, forKey: Keys.cachedReleaseDatePrefix + currentVersion)
+                currentVersionReleaseDate = published
+            }
+
+            if latestSemVer > currentSemVer {
+                let skipped = defaults.string(forKey: Keys.skippedVersion)
+                if !userInitiated && skipped == release.version {
+                    return
+                }
+                availableUpdate = release
+                state = .available(release)
+                if !userInitiated {
+                    presentSheetCounter += 1
+                }
+            } else {
+                availableUpdate = nil
+                if userInitiated {
+                    state = .upToDate(currentVersion: currentVersion)
+                }
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            if userInitiated {
+                state = .error(error.localizedDescription)
+            }
         }
     }
 }
