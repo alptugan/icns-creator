@@ -4,7 +4,7 @@ All notable changes to **icns creator** are documented in this file.
 
 ---
 
-## [[4.1.3]](https://github.com/alptugan/icns-creator/releases/tag/v4.1.3) — 2026-12-11
+## [[4.2]](https://github.com/alptugan/icns-creator/releases/tag/v4.2) — 2026-12-13
 
 - **Open & Save Location Preferences:** Added a **Locations** section in Preferences with separate **Remember Last Open Location** and **Remember Last Save Location** toggles (so opening and exporting never interfere with each other), plus configurable **Default Open Location** and **Default Save Location** folder pickers when remembering is disabled—persisting cleanly across launches under App Sandbox.
 - **Calibrated Apple Icon Padding:** Updated Apple Icon Padding across preview, Apple Icon Grid, and export to match measured macOS system icon proportions at every resolution (`16→14`, `32→26`, `48→40`, `64→52`, `128→104`, `256→206`, `512→412`, `1024→824`) and fixed a symlink badge on Safari in Dock Preview so previewed icons match neighboring Apple icons cleanly.
