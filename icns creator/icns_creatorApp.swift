@@ -308,7 +308,7 @@ final class GlobalVariables: ObservableObject {
     }
 
     // Destination Path
-    @Published var destinationPath = "" { didSet { if !isRestoringSettings { saveSettingsNow() } } }
+    @Published var destinationPath = ""
     @Published var selectedImageName = ""
 
     // Modern UI State
@@ -368,11 +368,67 @@ final class GlobalVariables: ObservableObject {
             defaults.set(revealInFinderAfterExport, forKey: PersistenceKeys.revealInFinderAfterExport)
         }
     }
+    @Published var rememberLastOpenLocation: Bool {
+        didSet {
+            defaults.set(rememberLastOpenLocation, forKey: PersistenceKeys.rememberLastOpenLocation)
+        }
+    }
+    @Published var defaultOpenLocation: String {
+        didSet {
+            let normalized = Self.normalizedDirectoryPath(defaultOpenLocation)
+            if normalized != defaultOpenLocation {
+                defaultOpenLocation = normalized
+                return
+            }
+            defaults.set(defaultOpenLocation, forKey: PersistenceKeys.defaultOpenLocation)
+        }
+    }
+    @Published var lastOpenLocation: String {
+        didSet {
+            let normalized = Self.normalizedDirectoryPath(lastOpenLocation)
+            if normalized != lastOpenLocation {
+                lastOpenLocation = normalized
+                return
+            }
+            defaults.set(lastOpenLocation, forKey: PersistenceKeys.lastOpenLocation)
+        }
+    }
+    @Published var rememberLastSaveLocation: Bool {
+        didSet {
+            defaults.set(rememberLastSaveLocation, forKey: PersistenceKeys.rememberLastSaveLocation)
+        }
+    }
+    @Published var defaultSaveLocation: String {
+        didSet {
+            let normalized = Self.normalizedDirectoryPath(defaultSaveLocation)
+            if normalized != defaultSaveLocation {
+                defaultSaveLocation = normalized
+                return
+            }
+            defaults.set(defaultSaveLocation, forKey: PersistenceKeys.defaultSaveLocation)
+        }
+    }
+    @Published var lastSaveLocation: String {
+        didSet {
+            let normalized = Self.normalizedDirectoryPath(lastSaveLocation)
+            if normalized != lastSaveLocation {
+                lastSaveLocation = normalized
+                return
+            }
+            defaults.set(lastSaveLocation, forKey: PersistenceKeys.lastSaveLocation)
+        }
+    }
 
     private enum PersistenceKeys {
         static let savedSettings = "icnsCreator.savedSettings.v1"
         static let rememberUserSettings = "icnsCreator.rememberUserSettings"
         static let revealInFinderAfterExport = "icnsCreator.revealInFinderAfterExport"
+        static let rememberLastOpenLocation = "icnsCreator.rememberLastOpenLocation"
+        static let defaultOpenLocation = "icnsCreator.defaultOpenLocation"
+        static let lastOpenLocation = "icnsCreator.lastOpenLocation"
+        static let rememberLastSaveLocation = "icnsCreator.rememberLastSaveLocation"
+        static let defaultSaveLocation = "icnsCreator.defaultSaveLocation"
+        static let lastSaveLocation = "icnsCreator.lastSaveLocation"
     }
 
     private let defaults: UserDefaults
@@ -395,10 +451,44 @@ final class GlobalVariables: ObservableObject {
         } else {
             self.revealInFinderAfterExport = defaults.bool(forKey: PersistenceKeys.revealInFinderAfterExport)
         }
+        if defaults.object(forKey: PersistenceKeys.rememberLastOpenLocation) == nil {
+            self.rememberLastOpenLocation = true
+        } else {
+            self.rememberLastOpenLocation = defaults.bool(forKey: PersistenceKeys.rememberLastOpenLocation)
+        }
+        self.defaultOpenLocation = Self.normalizedDirectoryPath(
+            defaults.string(forKey: PersistenceKeys.defaultOpenLocation) ?? ""
+        )
+        self.lastOpenLocation = Self.normalizedDirectoryPath(
+            defaults.string(forKey: PersistenceKeys.lastOpenLocation) ?? ""
+        )
+        if defaults.object(forKey: PersistenceKeys.rememberLastSaveLocation) == nil {
+            self.rememberLastSaveLocation = true
+        } else {
+            self.rememberLastSaveLocation = defaults.bool(forKey: PersistenceKeys.rememberLastSaveLocation)
+        }
+        self.defaultSaveLocation = Self.normalizedDirectoryPath(
+            defaults.string(forKey: PersistenceKeys.defaultSaveLocation) ?? ""
+        )
+        if defaults.object(forKey: PersistenceKeys.lastSaveLocation) != nil {
+            self.lastSaveLocation = Self.normalizedDirectoryPath(
+                defaults.string(forKey: PersistenceKeys.lastSaveLocation) ?? ""
+            )
+        } else if let data = defaults.data(forKey: PersistenceKeys.savedSettings),
+                  let legacy = try? JSONDecoder().decode(PersistedAppSettings.self, from: data) {
+            let migrated = Self.normalizedDirectoryPath(legacy.destinationPath)
+            self.lastSaveLocation = migrated
+            if !migrated.isEmpty {
+                defaults.set(migrated, forKey: PersistenceKeys.lastSaveLocation)
+            }
+        } else {
+            self.lastSaveLocation = ""
+        }
         refreshSystemAppIconSize()
         if self.rememberUserSettings {
             loadSavedSettings()
         }
+        self.destinationPath = self.lastSaveLocation
         if canvasBackdrop == .wallpaper {
             refreshDesktopWallpaper()
         }
@@ -816,7 +906,6 @@ final class GlobalVariables: ObservableObject {
             || showIconGrid != d.showIconGrid
             || showDockPreview != d.showDockPreview
             || showInspector != d.showInspector
-            || destinationPath != d.destinationPath
             || Set(selectedResolutions) != Set(d.selectedResolutions) {
             return true
         }
@@ -903,7 +992,6 @@ final class GlobalVariables: ObservableObject {
         showIconGrid = settings.showIconGrid
         showDockPreview = settings.showDockPreview
         showInspector = settings.showInspector
-        destinationPath = settings.destinationPath
         if let savedPreview = settings.previewScale {
             previewScale = Self.clampedPreviewScale(savedPreview, maxScale: max(Self.maxPreviewScale, 20.0))
         } else {
@@ -992,7 +1080,144 @@ final class GlobalVariables: ObservableObject {
         }
     }
 
-    func presentOpenImagePanel() {
+    nonisolated static var realUserHomePath: String {
+        if let pw = getpwuid(getuid()), let dirPtr = pw.pointee.pw_dir {
+            let raw = String(cString: dirPtr)
+            let normalized = normalizedDirectoryPath(raw)
+            if !normalized.isEmpty {
+                return normalized
+            }
+        }
+        let fallback = normalizedDirectoryPath(NSHomeDirectory())
+        return fallback.isEmpty ? "/" : fallback
+    }
+
+    nonisolated static var realUserHomeDirectoryURL: URL {
+        URL(fileURLWithPath: realUserHomePath, isDirectory: true)
+    }
+
+    nonisolated static func normalizedDirectoryPath(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return URL(fileURLWithPath: trimmed, isDirectory: true).standardizedFileURL.path
+    }
+
+    nonisolated static func displayLocationPath(_ raw: String) -> String {
+        let normalized = normalizedDirectoryPath(raw)
+        guard !normalized.isEmpty else { return "Home Folder (~)" }
+        let home = normalizedDirectoryPath(realUserHomePath)
+        if normalized == home {
+            return "Home Folder (~)"
+        }
+        if home != "/", normalized.hasPrefix(home + "/") {
+            return "~" + String(normalized.dropFirst(home.count))
+        }
+        return normalized
+    }
+
+    func resolvedOpenDirectoryURL() -> URL {
+        let raw = rememberLastOpenLocation ? lastOpenLocation : defaultOpenLocation
+        let candidate = Self.normalizedDirectoryPath(raw)
+        return !candidate.isEmpty
+            ? URL(fileURLWithPath: candidate, isDirectory: true)
+            : Self.realUserHomeDirectoryURL
+    }
+
+    func resolvedSaveDirectoryURL() -> URL {
+        let raw = rememberLastSaveLocation ? lastSaveLocation : defaultSaveLocation
+        let candidate = Self.normalizedDirectoryPath(raw)
+        return !candidate.isEmpty
+            ? URL(fileURLWithPath: candidate, isDirectory: true)
+            : Self.realUserHomeDirectoryURL
+    }
+
+    func recordOpenedImageLocation(for imageURL: URL) {
+        guard rememberLastOpenLocation else { return }
+        let folderPath = Self.normalizedDirectoryPath(imageURL.deletingLastPathComponent().path)
+        guard !folderPath.isEmpty else { return }
+        lastOpenLocation = folderPath
+    }
+
+    func recordSavedExportLocation(for targetURL: URL) {
+        let folderPath = Self.normalizedDirectoryPath(targetURL.deletingLastPathComponent().path)
+        destinationPath = folderPath
+        guard rememberLastSaveLocation, !folderPath.isEmpty else { return }
+        lastSaveLocation = folderPath
+    }
+
+    func clearDefaultOpenLocation() {
+        defaultOpenLocation = ""
+    }
+
+    func clearDefaultSaveLocation() {
+        defaultSaveLocation = ""
+    }
+
+    func chooseDefaultOpenLocation() {
+        let seed = defaultOpenLocation.isEmpty ? lastOpenLocation : defaultOpenLocation
+        presentDirectoryPicker(
+            title: "Choose Default Open Location",
+            message: "Select the default folder shown when opening images.",
+            initialPath: seed
+        ) { [weak self] selectedPath in
+            self?.defaultOpenLocation = selectedPath
+        }
+    }
+
+    func chooseDefaultSaveLocation() {
+        let seed = defaultSaveLocation.isEmpty ? lastSaveLocation : defaultSaveLocation
+        presentDirectoryPicker(
+            title: "Choose Default Save Location",
+            message: "Select the default folder shown when exporting icons.",
+            initialPath: seed
+        ) { [weak self] selectedPath in
+            self?.defaultSaveLocation = selectedPath
+        }
+    }
+
+    private func presentDirectoryPicker(
+        title: String,
+        message: String,
+        initialPath: String,
+        onSelect: @escaping @MainActor (String) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.title = title
+        panel.message = message
+        panel.prompt = "Select"
+
+        let normalizedInitial = Self.normalizedDirectoryPath(initialPath)
+        panel.directoryURL = !normalizedInitial.isEmpty
+            ? URL(fileURLWithPath: normalizedInitial, isDirectory: true)
+            : Self.realUserHomeDirectoryURL
+
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
+            Task { @MainActor in
+                if response == .OK, let url = panel.url {
+                    onSelect(Self.normalizedDirectoryPath(url.path))
+                }
+                PreferencesWindowController.shared.clearFocus()
+            }
+        }
+
+        if let prefsPanel = PreferencesWindowController.shared.activePanel, prefsPanel.isVisible {
+            panel.beginSheetModal(for: prefsPanel, completionHandler: handleResponse)
+        } else {
+            panel.begin(completionHandler: handleResponse)
+        }
+    }
+
+    private static func activeMainWindow() -> NSWindow? {
+        NSApp.windows.first {
+            $0.canBecomeMain && $0.isVisible && !($0 is AboutPanel) && !($0 is PreferencesPanel)
+        }
+    }
+
+    func makeOpenImagePanel() -> NSOpenPanel {
         let openPanel = NSOpenPanel()
         openPanel.allowedContentTypes = [.image]
         openPanel.canChooseFiles = true
@@ -1000,12 +1225,26 @@ final class GlobalVariables: ObservableObject {
         openPanel.canChooseDirectories = false
         openPanel.title = "Open Source Image"
         openPanel.prompt = "Open"
+        openPanel.directoryURL = resolvedOpenDirectoryURL()
+        return openPanel
+    }
 
-        openPanel.begin { [weak self] result in
+    func presentOpenImagePanel() {
+        let openPanel = makeOpenImagePanel()
+
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] result in
             guard result == .OK, let url = openPanel.url else { return }
-            Task { @MainActor in
-                self?.loadImage(from: url)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.recordOpenedImageLocation(for: url)
+                self.loadImage(from: url)
             }
+        }
+
+        if let mainWindow = Self.activeMainWindow() {
+            openPanel.beginSheetModal(for: mainWindow, completionHandler: handleResponse)
+        } else {
+            openPanel.begin(completionHandler: handleResponse)
         }
     }
 
@@ -1031,14 +1270,7 @@ final class GlobalVariables: ObservableObject {
                 : "Choose a folder name and location to save the \(selectedResolutions.count) generated .icns files."
         }
 
-        var isDir: ObjCBool = false
-        if !destinationPath.isEmpty,
-           FileManager.default.fileExists(atPath: destinationPath, isDirectory: &isDir),
-           isDir.boolValue {
-            savePanel.directoryURL = URL(fileURLWithPath: destinationPath)
-        } else {
-            savePanel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
-        }
+        savePanel.directoryURL = resolvedSaveDirectoryURL()
 
         return savePanel
     }
@@ -1061,7 +1293,7 @@ final class GlobalVariables: ObservableObject {
             }
         }
 
-        if let mainWindow = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible && !($0 is AboutPanel) && !($0 is PreferencesPanel) }) {
+        if let mainWindow = Self.activeMainWindow() {
             savePanel.beginSheetModal(for: mainWindow, completionHandler: handleResponse)
         } else {
             savePanel.begin(completionHandler: handleResponse)
@@ -1074,7 +1306,7 @@ final class GlobalVariables: ObservableObject {
     }
 
     private func performExport(to targetURL: URL, sourcePath: String, isSingleIcnsFile: Bool) async {
-        destinationPath = targetURL.deletingLastPathComponent().path
+        recordSavedExportLocation(for: targetURL)
         isExporting = true
         dismissToast()
 
@@ -1597,6 +1829,8 @@ final class PreferencesWindowController {
     static let shared = PreferencesWindowController()
     private var panel: PreferencesPanel?
 
+    var activePanel: PreferencesPanel? { panel }
+
     func show(globalVariables: GlobalVariables, updateManager: UpdateManager) {
         if let existing = panel {
             NSApp.activate(ignoringOtherApps: true)
@@ -1611,7 +1845,7 @@ final class PreferencesWindowController {
         let hostingController = NSHostingController(rootView: rootView)
 
         let panel = PreferencesPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 340),
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 540),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -1631,7 +1865,7 @@ final class PreferencesWindowController {
 
         hostingController.view.layoutSubtreeIfNeeded()
         let fitHeight = hostingController.view.fittingSize.height
-        panel.setContentSize(NSSize(width: 420, height: max(fitHeight, 280)))
+        panel.setContentSize(NSSize(width: 460, height: max(fitHeight, 440)))
 
         if let mainWindow = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible && !($0 is AboutPanel) && !($0 is PreferencesPanel) }) {
             let mainFrame = mainWindow.frame

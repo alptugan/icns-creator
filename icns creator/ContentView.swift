@@ -3853,6 +3853,38 @@ struct PreferencesView: View {
                 }
             }
 
+            PreferenceSectionCard("Locations") {
+                PreferenceToggleRow(
+                    title: "Remember Last Open Location",
+                    subtitle: "Reopen the last folder used when opening an image.",
+                    isOn: $g.rememberLastOpenLocation
+                )
+
+                PreferenceLocationRow(
+                    title: "Default Open Location",
+                    path: g.defaultOpenLocation,
+                    isDisabled: g.rememberLastOpenLocation,
+                    onChoose: { g.chooseDefaultOpenLocation() },
+                    onClear: { g.clearDefaultOpenLocation() }
+                )
+
+                Divider().opacity(0.5)
+
+                PreferenceToggleRow(
+                    title: "Remember Last Save Location",
+                    subtitle: "Reopen the last folder used when exporting icons.",
+                    isOn: $g.rememberLastSaveLocation
+                )
+
+                PreferenceLocationRow(
+                    title: "Default Save Location",
+                    path: g.defaultSaveLocation,
+                    isDisabled: g.rememberLastSaveLocation,
+                    onChoose: { g.chooseDefaultSaveLocation() },
+                    onClear: { g.clearDefaultSaveLocation() }
+                )
+            }
+
             PreferenceSectionCard("Updates") {
                 PreferenceToggleRow(
                     title: "Automatically Check for Updates",
@@ -3864,7 +3896,7 @@ struct PreferencesView: View {
         .padding(.top, 42)
         .padding(.horizontal, 20)
         .padding(.bottom, 20)
-        .frame(width: 420, alignment: .leading)
+        .frame(width: 460, alignment: .leading)
         .background(WindowBackdropMaterial().ignoresSafeArea())
         .adaptiveFocusEffectDisabled()
     }
@@ -3931,6 +3963,75 @@ private struct PreferenceToggleRow: View {
                 .controlSize(.small)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct PreferenceLocationRow: View {
+    let title: String
+    let path: String
+    let isDisabled: Bool
+    let onChoose: () -> Void
+    let onClear: () -> Void
+
+    private var hasCustomPath: Bool {
+        !GlobalVariables.normalizedDirectoryPath(path).isEmpty
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 5) {
+                    Image(systemName: hasCustomPath ? "folder.fill" : "house.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(isDisabled ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+
+                    Text(GlobalVariables.displayLocationPath(path))
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .help(hasCustomPath ? path : GlobalVariables.realUserHomePath)
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 6) {
+                if hasCustomPath && !isDisabled {
+                    Button(action: onClear) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Reset to Home Folder")
+                }
+
+                Button("Choose…") {
+                    onChoose()
+                }
+                .adaptiveGlassButton()
+                .controlSize(.small)
+                .disabled(isDisabled)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.primary.opacity(isDisabled ? 0.025 : 0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+        )
+        .opacity(isDisabled ? 0.5 : 1.0)
+        .animation(.easeInOut(duration: 0.16), value: isDisabled)
     }
 }
 
